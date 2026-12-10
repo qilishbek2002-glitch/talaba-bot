@@ -1,0 +1,347 @@
+"""
+main.py — aiogram bot + aiohttp API (bitta web xizmatda, webhook rejimi).
+
+Ishlashi:
+- /start -> Mini App ochadigan tugma
+- Mini App (frontend) fetch orqali shu API ga murojaat qiladi:
+    POST /api/me     -> balans, til, karta, narx
+    POST /api/order  -> buyurtma: balansdan yechadi, faylni tayyorlab, chatga yuboradi
+    POST /api/topup  -> to'ldirish so'rovi: adminga tasdiq tugmasi bilan yuboradi
+- Admin "Tasdiqlash/Rad etish" tugmalari bilan to'lovni boshqaradi
+- Telegram initData imzosi HMAC bilan tekshiriladi (xavfsizlik)
+"""
+
+import asyncio
+import hashlib
+import hmac
+import json
+import os
+import tempfile
+import urllib.parse
+
+from aiohttp import web
+
+from aiogram import Bot, Dispatcher, F
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
+from aiogram.filters import CommandStart, Command
+from aiogram.types import (
+    Message, WebAppInfo, FSInputFile,
+    ReplyKeyboardMarkup, KeyboardButton,
+    InlineKeyboardMarkup, InlineKeyboardButton,
+    CallbackQuery,
+)
+
+import config
+import db
+import texts
+import generator
+import docmaker
+
+# Token bo'lmasa ham import/test uchun to'xtab qolmasin (format bo'yicha vaqtinchalik)
+_TOKEN = config.BOT_TOKEN or "0000000000:AAaaAAaaAAaaAAaaAAaaAAaaAAaaAAaa012"
+bot = Bot(_TOKEN,
+          default=DefaultBotProperties(parse_mode=ParseMode.MARKDOWN))
+dp = Dispatcher()
+
+
+# ---------------- TELEGRAM initData TEKSHIRISH ----------------
+
+def validate_init_data(init_data: str):
+    """Mini App dan kelgan initData imzosini tekshiradi. To'g'ri bo'lsa user dict qaytaradi."""
+    if not init_data or not config.BOT_TOKEN:
+        return None
+    try:
+        parsed = dict(urllib.parse.parse_qsl(init_data, strict_parsing=True))
+    except Exception:
+        return None
+    received = parsed.pop("hash", None)
+    if not received:
+        return None
+    data_check = "\n".join(f"{k}={parsed[k]}" for k in sorted(parsed))
+    secret = hmac.new(b"WebAppData", config.BOT_TOKEN.encode(), hashlib.sha256).digest()
+    calc = hmac.new(secret, data_check.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(calc, received):
+        return None
+    try:
+        return json.loads(parsed.get("user", "{}"))
+    except Exception:
+        return None
+
+
+# ---------------- BOT HANDLERLAR ----------------
+
+@dp.message(CommandStart())
+async def cmd_start(msg: Message):
+    db.ensure_user(msg.from_user.id, msg.from_user.username or "",
+                   msg.from_user.full_name or "")
+    lang = (db.get_user(msg.from_user.id) or {}).get("lang", "uz")
+    kb = ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(
+            text=texts.t(lang, "open_app"),
+            web_app=WebAppInfo(url=config.WEBAPP_URL),
+        )]],
+        resize_keyboard=True,
+    )
+    await msg.answer(texts.t(lang, "start"), reply_markup=kb)
+
+
+@dp.message(Command("balance"))
+async def cmd_balance(msg: Message):
+    lang = (db.get_user(msg.from_user.id) or {}).get("lang", "uz")
+    await msg.answer(texts.t(lang, "balance", balance=db.get_balance(msg.from_user.id)))
+
+
+@dp.message(Command("admin"))
+async def cmd_admin(msg: Message):
+    if msg.from_user.id != config.ADMIN_ID:
+        return
+    s = db.stats()
+    await msg.answer(f"📊 *Admin panel*\n\n"
+                     f"👥 Foydalanuvchilar: {s['users']}\n"
+                     f"📄 Buyurtmalar: {s['orders']}\n"
+                     f"💵 Umumiy tushum: {s['income']} so'm")
+
+
+# Chek rasmi -> adminga uzatish (foydalanuvchi to'lov qilgach chek yuboradi)
+@dp.message(F.photo)
+async def on_receipt(msg: Message):
+    if config.ADMIN_ID:
+        cap = (f"🧾 Chek keldi\n"
+               f"Foydalanuvchi: {msg.from_user.full_name} "
+               f"(@{msg.from_user.username or '—'})\n"
+               f"ID: `{msg.from_user.id}`")
+        try:
+            await bot.send_photo(config.ADMIN_ID, msg.photo[-1].file_id, caption=cap)
+        except Exception:
+            pass
+    lang = (db.get_user(msg.from_user.id) or {}).get("lang", "uz")
+    await msg.answer(texts.t(lang, "topup_sent"))
+
+
+# Admin tasdiq / rad
+@dp.callback_query(F.data.startswith("pay:"))
+async def on_pay_decision(cb: CallbackQuery):
+    if cb.from_user.id != config.ADMIN_ID:
+        await cb.answer("Faqat admin uchun", show_alert=True)
+        return
+    _, action, pay_id = cb.data.split(":")
+    pay = db.get_payment(int(pay_id))
+    if not pay or pay["status"] != "pending":
+        await cb.answer("Allaqachon ko'rib chiqilgan yoki topilmadi", show_alert=True)
+        return
+
+    user_id = pay["user_id"]
+    amount = pay["amount"]
+    lang = (db.get_user(user_id) or {}).get("lang", "uz")
+
+    if action == "ok":
+        db.add_balance(user_id, amount)
+        db.set_payment_status(int(pay_id), "approved")
+        bal = db.get_balance(user_id)
+        try:
+            await bot.send_message(user_id, texts.t(lang, "topup_approved",
+                                                    amount=amount, balance=bal))
+        except Exception:
+            pass
+        await cb.message.edit_text(cb.message.text + f"\n\n✅ TASDIQLANDI (+{amount})")
+    else:
+        db.set_payment_status(int(pay_id), "rejected")
+        try:
+            await bot.send_message(user_id, texts.t(lang, "topup_rejected"))
+        except Exception:
+            pass
+        await cb.message.edit_text(cb.message.text + "\n\n❌ RAD ETILDI")
+    await cb.answer()
+
+
+# ---------------- BUYURTMANI TAYYORLASH (fon rejimida) ----------------
+
+async def process_order(user_id: int, order: dict, price: int, lang: str, order_id: int):
+    loop = asyncio.get_running_loop()
+    try:
+        await bot.send_message(user_id, texts.t(lang, "order_received"))
+        content = await loop.run_in_executor(None, generator.generate, order)
+
+        is_slide = order.get("type") in ("slayd", "canva")
+        suffix = ".pptx" if is_slide else ".docx"
+        fd, out_path = tempfile.mkstemp(suffix=suffix)
+        os.close(fd)
+
+        if is_slide:
+            await loop.run_in_executor(
+                None, docmaker.build_pptx, order, content, out_path, config.ORG_NAME)
+        else:
+            await loop.run_in_executor(
+                None, docmaker.build_docx, order, content, out_path,
+                config.ORG_NAME, config.CARD_OWNER)
+
+        safe_topic = "".join(c for c in order.get("topic", "ish")
+                             if c.isalnum() or c in " _-")[:40].strip() or "ish"
+        fname = f"{safe_topic}{suffix}"
+
+        await bot.send_message(user_id, texts.t(lang, "order_ready"))
+        await bot.send_document(user_id, FSInputFile(out_path, filename=fname))
+        db.set_order_status(order_id, "done")
+        try:
+            os.remove(out_path)
+        except Exception:
+            pass
+    except Exception as e:
+        db.add_balance(user_id, price)  # pulni qaytarish
+        db.set_order_status(order_id, "error")
+        try:
+            await bot.send_message(user_id, texts.t(lang, "order_error"))
+        except Exception:
+            pass
+        print("ORDER ERROR:", e)
+
+
+# ---------------- API ENDPOINTLAR ----------------
+
+def _cors(resp: web.Response) -> web.Response:
+    resp.headers["Access-Control-Allow-Origin"] = "*"
+    resp.headers["Access-Control-Allow-Methods"] = "POST, OPTIONS"
+    resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
+    return resp
+
+
+async def api_options(request):
+    return _cors(web.Response())
+
+
+async def api_me(request):
+    data = await request.json()
+    user = validate_init_data(data.get("initData", ""))
+    if not user:
+        return _cors(web.json_response({"ok": False, "error": "auth"}, status=401))
+    uid = user["id"]
+    db.ensure_user(uid, user.get("username", ""),
+                   (user.get("first_name", "") + " " + user.get("last_name", "")).strip())
+    u = db.get_user(uid)
+    return _cors(web.json_response({
+        "ok": True,
+        "balance": u["balance"],
+        "lang": u["lang"],
+        "price_per_page": config.PRICE_PER_PAGE,
+        "min_pages": config.MIN_PAGES,
+        "max_pages": config.MAX_PAGES,
+        "card": config.CARD_NUMBER,
+        "card_owner": config.CARD_OWNER,
+    }))
+
+
+async def api_order(request):
+    data = await request.json()
+    user = validate_init_data(data.get("initData", ""))
+    if not user:
+        return _cors(web.json_response({"ok": False, "error": "auth"}, status=401))
+    uid = user["id"]
+    order = data.get("order", {})
+
+    # Til xotirada ham saqlansin
+    lang = order.get("language", "uz")
+
+    try:
+        pages = int(order.get("pages", 0))
+    except Exception:
+        pages = 0
+    if pages < config.MIN_PAGES or pages > config.MAX_PAGES:
+        return _cors(web.json_response({"ok": False, "error": "pages"}, status=400))
+
+    price = pages * config.PRICE_PER_PAGE
+    bal = db.get_balance(uid)
+    if bal < price:
+        return _cors(web.json_response(
+            {"ok": False, "error": "balance", "price": price, "balance": bal}, status=402))
+
+    if not db.deduct_balance(uid, price):
+        return _cors(web.json_response(
+            {"ok": False, "error": "balance", "price": price, "balance": bal}, status=402))
+
+    order_id = db.create_order(uid, order, price)
+    # Fon rejimida tayyorlash
+    asyncio.create_task(process_order(uid, order, price, lang, order_id))
+    return _cors(web.json_response({"ok": True, "price": price,
+                                    "balance": db.get_balance(uid)}))
+
+
+async def api_topup(request):
+    data = await request.json()
+    user = validate_init_data(data.get("initData", ""))
+    if not user:
+        return _cors(web.json_response({"ok": False, "error": "auth"}, status=401))
+    uid = user["id"]
+    try:
+        amount = int(data.get("amount", 0))
+    except Exception:
+        amount = 0
+    if amount < 1000:
+        return _cors(web.json_response({"ok": False, "error": "amount"}, status=400))
+
+    pay_id = db.create_payment(uid, amount)
+    lang = (db.get_user(uid) or {}).get("lang", "uz")
+
+    # Adminga tasdiq tugmasi bilan yuborish
+    if config.ADMIN_ID:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"pay:ok:{pay_id}"),
+            InlineKeyboardButton(text="❌ Rad etish", callback_data=f"pay:no:{pay_id}"),
+        ]])
+        txt = (f"💳 To'ldirish so'rovi #{pay_id}\n"
+               f"Foydalanuvchi: {user.get('first_name','')} "
+               f"(@{user.get('username','—')})\n"
+               f"ID: `{uid}`\n"
+               f"Summa: *{amount} so'm*\n\n"
+               f"Chekni kutib, tekshirib tasdiqlang.")
+        try:
+            await bot.send_message(config.ADMIN_ID, txt, reply_markup=kb)
+        except Exception:
+            pass
+
+    # Foydalanuvchiga karta ma'lumoti
+    info = texts.t(lang, "topup_info", card=config.CARD_NUMBER,
+                   owner=config.CARD_OWNER, amount=amount)
+    return _cors(web.json_response({"ok": True, "info": info, "payment_id": pay_id}))
+
+
+async def health(request):
+    return web.Response(text="Talaba bot ishlayapti ✅")
+
+
+# ---------------- WEBHOOK & ISHGA TUSHIRISH ----------------
+
+async def handle_webhook(request):
+    if request.match_info.get("secret") != config.WEBHOOK_SECRET:
+        return web.Response(status=403)
+    update = await request.json()
+    from aiogram.types import Update
+    await dp.feed_update(bot, Update(**update))
+    return web.Response()
+
+
+async def on_startup(app):
+    db.init()
+    if config.BASE_URL:
+        url = f"{config.BASE_URL}/webhook/{config.WEBHOOK_SECRET}"
+        await bot.set_webhook(url, drop_pending_updates=True)
+        print("Webhook o'rnatildi:", url)
+    else:
+        print("BASE_URL yo'q — webhook o'rnatilmadi (sinov rejimi)")
+
+
+def build_app():
+    app = web.Application()
+    app.router.add_get("/", health)
+    app.router.add_post("/webhook/{secret}", handle_webhook)
+    app.router.add_post("/api/me", api_me)
+    app.router.add_post("/api/order", api_order)
+    app.router.add_post("/api/topup", api_topup)
+    app.router.add_route("OPTIONS", "/api/{tail:.*}", api_options)
+    app.on_startup.append(on_startup)
+    return app
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "8080"))
+    web.run_app(build_app(), host="0.0.0.0", port=port)

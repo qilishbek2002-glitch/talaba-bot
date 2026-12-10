@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Talaba AI</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="app">
+
+  <!-- BALANS -->
+  <div class="balance-card">
+    <div class="balance-left">
+      <div class="balance-label">Balansingiz</div>
+      <div class="balance-value"><span id="balance">0</span> so'm</div>
+    </div>
+    <button class="topup-btn" id="topupBtn">+ To'ldirish</button>
+  </div>
+
+  <!-- TUR -->
+  <div class="section">
+    <div class="section-title">Nima kerak?</div>
+    <div class="grid" id="typeGrid">
+      <div class="card" data-type="slayd"><div class="emoji">📊</div><div>Slayd</div></div>
+      <div class="card" data-type="referat"><div class="emoji">📄</div><div>Referat</div></div>
+      <div class="card" data-type="mustaqil"><div class="emoji">📝</div><div>Mustaqil ish</div></div>
+      <div class="card" data-type="kurs"><div class="emoji">📚</div><div>Kurs ishi</div></div>
+      <div class="card" data-type="esse"><div class="emoji">✍️</div><div>Esse</div></div>
+      <div class="card" data-type="canva"><div class="emoji">🎨</div><div>Canva slayd</div></div>
+    </div>
+  </div>
+
+  <!-- BETLAR -->
+  <div class="section">
+    <div class="section-title">Nechta bet?</div>
+    <div class="quick" id="quickPages">
+      <button data-p="10">10</button>
+      <button data-p="15">15</button>
+      <button data-p="20">20</button>
+      <button data-p="30">30</button>
+      <button data-p="50">50</button>
+    </div>
+    <div class="pages-row">
+      <button class="step" id="minus">−</button>
+      <input type="number" id="pages" value="10" min="5" max="60" inputmode="numeric">
+      <button class="step" id="plus">+</button>
+      <span class="unit">bet</span>
+    </div>
+    <div class="price-box">
+      Narx: <b><span id="price">5 000</span> so'm</b>
+      <span class="per">(har bet <span id="per">500</span> so'm)</span>
+    </div>
+  </div>
+
+  <!-- TIL -->
+  <div class="section">
+    <div class="section-title">Til</div>
+    <div class="chips" id="langChips">
+      <div class="chip" data-lang="uz">Oʻzbek</div>
+      <div class="chip" data-lang="kaa">Qoraqalpoq</div>
+      <div class="chip" data-lang="kk">Qozoq</div>
+      <div class="chip" data-lang="ru">Rus</div>
+      <div class="chip" data-lang="ky">Qirgʻiz</div>
+      <div class="chip" data-lang="en">Ingliz</div>
+      <div class="chip" data-lang="tk">Turkman</div>
+    </div>
+  </div>
+
+  <!-- MATNLAR -->
+  <div class="section">
+    <div class="field">
+      <label>Fan nomi</label>
+      <input type="text" id="subject" placeholder="Masalan: Informatika">
+    </div>
+    <div class="field">
+      <label>Mavzu</label>
+      <input type="text" id="topic" placeholder="Masalan: Sun'iy intellekt">
+    </div>
+    <div class="field">
+      <label>Ism-familiya <span class="opt">(ixtiyoriy)</span></label>
+      <input type="text" id="name" placeholder="Bo'sh qoldirsangiz — faqat galochka">
+    </div>
+    <div class="field">
+      <label>Qo'shimcha talab <span class="opt">(ixtiyoriy)</span></label>
+      <textarea id="extra" rows="2" placeholder="Masalan: jadval qo'shing, rasmli bo'lsin..."></textarea>
+    </div>
+  </div>
+
+  <button class="submit" id="submit">✅ Topshirish</button>
+  <div class="hint">Topshirgach, tayyor fayl shu chatga keladi.</div>
+
+</div>
+
+<!-- TO'LDIRISH OYNASI -->
+<div class="modal" id="modal">
+  <div class="modal-box">
+    <div class="modal-title">💳 Balansni to'ldirish</div>
+    <div class="field">
+      <label>Qancha summa? (so'm)</label>
+      <input type="number" id="amount" value="10000" min="1000" inputmode="numeric">
+    </div>
+    <div id="cardInfo" class="card-info"></div>
+    <button class="submit" id="sendTopup">So'rov yuborish</button>
+    <button class="close" id="closeModal">Yopish</button>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

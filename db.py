@@ -20,12 +20,14 @@ def init():
     with _lock, _conn() as c:
         c.executescript("""
         CREATE TABLE IF NOT EXISTS users (
-            user_id   INTEGER PRIMARY KEY,
-            username  TEXT,
-            full_name TEXT,
-            balance   INTEGER DEFAULT 0,
-            lang      TEXT DEFAULT 'uz',
-            created   INTEGER
+            user_id     INTEGER PRIMARY KEY,
+            username    TEXT,
+            full_name   TEXT,
+            balance     INTEGER DEFAULT 0,
+            lang        TEXT DEFAULT 'uz',
+            referred_by INTEGER,
+            invited     INTEGER DEFAULT 0,
+            created     INTEGER
         );
         CREATE TABLE IF NOT EXISTS orders (
             id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -55,7 +57,8 @@ def get_user(user_id: int):
         return dict(row) if row else None
 
 
-def ensure_user(user_id: int, username: str = "", full_name: str = ""):
+def ensure_user(user_id: int, username: str = "", full_name: str = "") -> bool:
+    """Foydalanuvchini qo'shadi/yangilaydi. Yangi bo'lsa True qaytaradi."""
     with _lock, _conn() as c:
         row = c.execute("SELECT user_id FROM users WHERE user_id=?", (user_id,)).fetchone()
         if not row:
@@ -63,9 +66,21 @@ def ensure_user(user_id: int, username: str = "", full_name: str = ""):
                 "INSERT INTO users(user_id,username,full_name,balance,created) VALUES(?,?,?,0,?)",
                 (user_id, username, full_name, int(time.time())),
             )
-        else:
-            c.execute("UPDATE users SET username=?, full_name=? WHERE user_id=?",
-                      (username, full_name, user_id))
+            return True
+        c.execute("UPDATE users SET username=?, full_name=? WHERE user_id=?",
+                  (username, full_name, user_id))
+        return False
+
+
+def set_referrer(user_id: int, referrer_id: int) -> bool:
+    """Taklif qilgan odamni belgilaydi (bir marta). Belgilansa True."""
+    with _lock, _conn() as c:
+        row = c.execute("SELECT referred_by FROM users WHERE user_id=?", (user_id,)).fetchone()
+        if not row or row["referred_by"] is not None:
+            return False
+        c.execute("UPDATE users SET referred_by=? WHERE user_id=?", (referrer_id, user_id))
+        c.execute("UPDATE users SET invited = invited + 1 WHERE user_id=?", (referrer_id,))
+        return True
 
 
 def get_balance(user_id: int) -> int:

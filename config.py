@@ -25,6 +25,9 @@ PRICE_PER_PAGE = int(os.environ.get("PRICE_PER_PAGE", "500"))  # har bet 500 so'
 MIN_PAGES = 5
 MAX_PAGES = 60
 
+# Referal: do'st taklif qilganga qancha bonus
+REFERRAL_BONUS = int(os.environ.get("REFERRAL_BONUS", "1000"))
+
 # --- AI MODEL ---
 # Oddiy ish (referat, esse) uchun tez model; kurs ishi/uzun ish uchun kuchli model.
 # Eslatma: model nomi o'zgarsa, shu env larni yangilang.

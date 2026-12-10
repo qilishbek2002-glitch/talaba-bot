@@ -25,7 +25,7 @@ from aiohttp import web
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.filters import CommandStart, Command
+from aiogram.filters import CommandStart, Command, CommandObject
 from aiogram.types import (
     Message, WebAppInfo, FSInputFile,
     ReplyKeyboardMarkup, KeyboardButton,
@@ -94,14 +94,37 @@ def validate_init_data(init_data: str):
 # ---------------- BOT HANDLERLAR ----------------
 
 @dp.message(CommandStart())
-async def cmd_start(msg: Message):
-    db.ensure_user(msg.from_user.id, msg.from_user.username or "",
-                   msg.from_user.full_name or "")
-    lang = (db.get_user(msg.from_user.id) or {}).get("lang", "uz")
-    # Har safar noyob manzil -> Telegram keshni ko'rsatmaydi, doim yangi yuklaydi
+async def cmd_start(msg: Message, command: CommandObject):
+    uid = msg.from_user.id
+    is_new = db.ensure_user(uid, msg.from_user.username or "",
+                            msg.from_user.full_name or "")
+
+    # Referal: /start ref<id> -> taklif qilgan odamga bonus
+    args = (command.args or "").strip()
+    if is_new and args.startswith("ref"):
+        try:
+            ref_id = int(args[3:])
+        except ValueError:
+            ref_id = 0
+        if ref_id and ref_id != uid and db.get_user(ref_id):
+            if db.set_referrer(uid, ref_id):
+                db.add_balance(ref_id, config.REFERRAL_BONUS)
+                try:
+                    await bot.send_message(
+                        ref_id,
+                        f"🎉 Yangi do'st qo'shildi!\n"
+                        f"+{config.REFERRAL_BONUS} so'm balansingizga qo'shildi.\n"
+                        f"Balansingiz: {db.get_balance(ref_id)} so'm")
+                except Exception:
+                    pass
+
+    lang = (db.get_user(uid) or {}).get("lang", "uz")
+    bal = db.get_balance(uid)
+
+    # Har safar noyob manzil (keshsiz) + balansni manzilga qo'shamiz
     base = config.WEBAPP_URL
     sep = "&" if "?" in base else "?"
-    app_url = f"{base}{sep}t={int(time.time())}"
+    app_url = f"{base}{sep}t={int(time.time())}&bal={bal}"
     kb = ReplyKeyboardMarkup(
         keyboard=[[KeyboardButton(
             text=texts.t(lang, "open_app"),
@@ -109,7 +132,92 @@ async def cmd_start(msg: Message):
         )]],
         resize_keyboard=True,
     )
-    await msg.answer(texts.t(lang, "start"), reply_markup=kb)
+
+    # Referal havola
+    try:
+        me = await bot.get_me()
+        ref_link = f"https://t.me/{me.username}?start=ref{uid}"
+    except Exception:
+        ref_link = ""
+    text = texts.t(lang, "start")
+    text += (f"\n\n💰 Balansingiz: {bal} so'm"
+             f"\n\n👥 Do'st taklif qiling — har bir do'st uchun "
+             f"*{config.REFERRAL_BONUS} so'm* bonus!")
+    if ref_link:
+        text += f"\nSizning havolangiz:\n{ref_link}"
+    await msg.answer(text, reply_markup=kb)
+
+
+# Ilovadan kelgan ma'lumot (sendData) -> login tekshiruvi kerak emas, doim ishlaydi
+@dp.message(F.web_app_data)
+async def on_web_app_data(msg: Message):
+    uid = msg.from_user.id
+    db.ensure_user(uid, msg.from_user.username or "", msg.from_user.full_name or "")
+    lang = (db.get_user(uid) or {}).get("lang", "uz")
+    try:
+        data = json.loads(msg.web_app_data.data)
+    except Exception:
+        return
+    action = data.get("action")
+
+    if action == "topup":
+        try:
+            amount = int(data.get("amount", 0))
+        except Exception:
+            amount = 0
+        if amount < 1000:
+            await msg.answer("Kamida 1000 so'm.")
+            return
+        pay_id = db.create_payment(uid, amount)
+        if config.ADMIN_ID:
+            akb = InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"pay:ok:{pay_id}"),
+                InlineKeyboardButton(text="❌ Rad etish", callback_data=f"pay:no:{pay_id}"),
+            ]])
+            txt = (f"💳 To'ldirish so'rovi #{pay_id}\n"
+                   f"Foydalanuvchi: {msg.from_user.full_name} "
+                   f"(@{msg.from_user.username or '—'})\n"
+                   f"ID: `{uid}`\nSumma: *{amount} so'm*")
+            try:
+                await bot.send_message(config.ADMIN_ID, txt, reply_markup=akb)
+            except Exception:
+                pass
+        info = texts.t(lang, "topup_info", card=config.CARD_NUMBER,
+                       owner=config.CARD_OWNER, amount=amount)
+        await msg.answer(info)
+        return
+
+    if action == "order":
+        order = {
+            "type": data.get("type"),
+            "subject": data.get("subject", ""),
+            "topic": data.get("topic", ""),
+            "student_name": data.get("student_name", ""),
+            "language": data.get("language", "uz"),
+            "extra": data.get("extra", ""),
+        }
+        try:
+            pages = int(data.get("pages", 0))
+        except Exception:
+            pages = 0
+        if pages < config.MIN_PAGES or pages > config.MAX_PAGES:
+            await msg.answer("Bet soni noto'g'ri.")
+            return
+        order["pages"] = pages
+        if not order["topic"]:
+            await msg.answer("Mavzu kiritilmagan.")
+            return
+        price = pages * config.PRICE_PER_PAGE
+        bal = db.get_balance(uid)
+        if bal < price:
+            await msg.answer(texts.t(lang, "insufficient", price=price, balance=bal))
+            return
+        if not db.deduct_balance(uid, price):
+            await msg.answer(texts.t(lang, "insufficient", price=price, balance=bal))
+            return
+        order_id = db.create_order(uid, order, price)
+        asyncio.create_task(process_order(uid, order, price, lang, order_id))
+        return
 
 
 @dp.message(Command("balance"))

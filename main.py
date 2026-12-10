@@ -17,6 +17,7 @@ import hmac
 import json
 import os
 import tempfile
+import time
 import urllib.parse
 
 from aiohttp import web
@@ -97,10 +98,14 @@ async def cmd_start(msg: Message):
     db.ensure_user(msg.from_user.id, msg.from_user.username or "",
                    msg.from_user.full_name or "")
     lang = (db.get_user(msg.from_user.id) or {}).get("lang", "uz")
+    # Har safar noyob manzil -> Telegram keshni ko'rsatmaydi, doim yangi yuklaydi
+    base = config.WEBAPP_URL
+    sep = "&" if "?" in base else "?"
+    app_url = f"{base}{sep}t={int(time.time())}"
     kb = ReplyKeyboardMarkup(
         keyboard=[[KeyboardButton(
             text=texts.t(lang, "open_app"),
-            web_app=WebAppInfo(url=config.WEBAPP_URL),
+            web_app=WebAppInfo(url=app_url),
         )]],
         resize_keyboard=True,
     )

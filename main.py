@@ -133,19 +133,24 @@ async def cmd_start(msg: Message, command: CommandObject):
         resize_keyboard=True,
     )
 
-    # Referal havola
+    # Asosiy xabar (Markdown)
+    await msg.answer(
+        texts.t(lang, "start") + f"\n\n💰 Balansingiz: {bal} so'm",
+        reply_markup=kb,
+    )
+
+    # Referal havola - ALOHIDA, oddiy matn (link ichidagi _ Markdown'ni buzmasligi uchun)
     try:
         me = await bot.get_me()
         ref_link = f"https://t.me/{me.username}?start=ref{uid}"
+        await msg.answer(
+            f"👥 Do'st taklif qiling — har bir do'st uchun "
+            f"{config.REFERRAL_BONUS} so'm bonus!\n"
+            f"Sizning havolangiz:\n{ref_link}",
+            parse_mode=None,
+        )
     except Exception:
-        ref_link = ""
-    text = texts.t(lang, "start")
-    text += (f"\n\n💰 Balansingiz: {bal} so'm"
-             f"\n\n👥 Do'st taklif qiling — har bir do'st uchun "
-             f"*{config.REFERRAL_BONUS} so'm* bonus!")
-    if ref_link:
-        text += f"\nSizning havolangiz:\n{ref_link}"
-    await msg.answer(text, reply_markup=kb)
+        pass
 
 
 # Ilovadan kelgan ma'lumot (sendData) -> login tekshiruvi kerak emas, doim ishlaydi

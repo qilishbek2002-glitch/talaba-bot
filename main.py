@@ -335,6 +335,28 @@ async def health(request):
     return web.Response(text="Talaba bot ishlayapti ✅")
 
 
+# ---------------- MINI APP (frontend) shu serverdan ----------------
+import pathlib
+FRONTEND_DIR = pathlib.Path(__file__).resolve().parent
+
+
+def _nocache(resp: web.Response) -> web.Response:
+    resp.headers["Cache-Control"] = "no-store, max-age=0"
+    return resp
+
+
+async def serve_index(request):
+    return _nocache(web.FileResponse(FRONTEND_DIR / "index.html"))
+
+
+async def serve_css(request):
+    return _nocache(web.FileResponse(FRONTEND_DIR / "style.css"))
+
+
+async def serve_js(request):
+    return _nocache(web.FileResponse(FRONTEND_DIR / "app.js"))
+
+
 # ---------------- WEBHOOK & ISHGA TUSHIRISH ----------------
 
 async def handle_webhook(request):
@@ -358,7 +380,11 @@ async def on_startup(app):
 
 def build_app():
     app = web.Application()
-    app.router.add_get("/", health)
+    # Mini App frontend shu serverdan (GitHub Pages kerak emas)
+    app.router.add_get("/", serve_index)
+    app.router.add_get("/style.css", serve_css)
+    app.router.add_get("/app.js", serve_js)
+    app.router.add_get("/healthz", health)
     app.router.add_post("/webhook/{secret}", handle_webhook)
     app.router.add_post("/api/me", api_me)
     app.router.add_post("/api/order", api_order)

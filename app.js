@@ -1,6 +1,6 @@
 // ====== SOZLAMA ======
 // Render bergan backend manzilini shu yerga yozing (oxirida / qo'ymang):
-const API = "https://talaba-bot-6n8k.onrender.com";
+const API = "";  // bir xil server (Render) - manzil kerak emas
 // =====================
 
 const tg = window.Telegram.WebApp;

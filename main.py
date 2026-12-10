@@ -47,26 +47,47 @@ dp = Dispatcher()
 
 # ---------------- TELEGRAM initData TEKSHIRISH ----------------
 
+def _calc_hash(items, token: str) -> str:
+    data_check = "\n".join(f"{k}={v}" for k, v in sorted(items, key=lambda x: x[0]))
+    secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+    return hmac.new(secret, data_check.encode(), hashlib.sha256).hexdigest()
+
+
 def validate_init_data(init_data: str):
     """Mini App dan kelgan initData imzosini tekshiradi. To'g'ri bo'lsa user dict qaytaradi."""
-    if not init_data or not config.BOT_TOKEN:
+    if not init_data:
+        print("AUTH: initData bo'sh")
+        return None
+    if not config.BOT_TOKEN:
+        print("AUTH: BOT_TOKEN yo'q")
         return None
     try:
-        parsed = dict(urllib.parse.parse_qsl(init_data, strict_parsing=True))
-    except Exception:
+        parsed = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True))
+    except Exception as e:
+        print("AUTH: parse xato:", e)
         return None
     received = parsed.pop("hash", None)
     if not received:
+        print("AUTH: hash yo'q, kalitlar:", list(parsed.keys()))
         return None
-    data_check = "\n".join(f"{k}={parsed[k]}" for k in sorted(parsed))
-    secret = hmac.new(b"WebAppData", config.BOT_TOKEN.encode(), hashlib.sha256).digest()
-    calc = hmac.new(secret, data_check.encode(), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(calc, received):
+
+    token = config.BOT_TOKEN.strip()
+    items_all = list(parsed.items())
+    items_nosig = [(k, v) for k, v in parsed.items() if k != "signature"]
+    ok = (hmac.compare_digest(_calc_hash(items_all, token), received)
+          or hmac.compare_digest(_calc_hash(items_nosig, token), received))
+
+    if not ok:
+        print(f"AUTH FAIL: initData_len={len(init_data)} token_len={len(token)} "
+              f"keys={sorted(parsed.keys())} recv={received[:10]} "
+              f"calc_all={_calc_hash(items_all, token)[:10]}")
         return None
+
+    print("AUTH OK")
     try:
         return json.loads(parsed.get("user", "{}"))
     except Exception:
-        return None
+        return {}
 
 
 # ---------------- BOT HANDLERLAR ----------------

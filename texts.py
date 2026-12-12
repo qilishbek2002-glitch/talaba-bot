@@ -4,7 +4,7 @@ texts.py — bot xabarlari 7 tilda.
 
 T = {
     "uz": {
-        "start": "Assalomu alaykum! 👋\n\nBu bot siz uchun *referat, mustaqil ish, kurs ishi, esse va slayd* tayyorlab beradi.\n\nBoshlash uchun pastdagi tugmani bosing 👇",
+        "start": "Assalomu alaykum! 👋\n\nBu bot siz uchun *referat, mustaqil ish, kurs ishi, esse va slayd* tayyorlab beradi.\n\nBoshlash uchun pastdagi tugmani bosing 👇\n\n⏳ *Eslatma:* ilova birinchi marta ochilganda 1 daqiqagacha kutishi mumkin — server uyg'onmoqda. Ochilmasa, biroz kutib qayta bosing.",
         "open_app": "📲 Ilovani ochish",
         "balance": "💰 Balansingiz: {balance} so'm",
         "need_topup": "Balansingiz yetarli emas. Iltimos, to'ldiring.",

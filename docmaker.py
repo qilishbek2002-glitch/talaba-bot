@@ -78,12 +78,19 @@ def build_docx(order: dict, content: dict, out_path: str,
     sec.right_margin = Cm(1.5)
 
     # ---- TITUL VARAQ ----
-    doc_type_label = {
+    # Tilga oid so'zlar: Gemini "labels" bergan bo'lsa shundan, bo'lmasa o'zbekcha zaxira
+    labels = content.get("labels") or {}
+
+    def L(key, default):
+        v = labels.get(key)
+        return v.strip() if isinstance(v, str) and v.strip() else default
+
+    doc_type_label = L("type", {
         "referat": "REFERAT",
         "mustaqil": "MUSTAQIL ISH",
         "kurs": "KURS ISHI",
         "esse": "ESSE",
-    }.get(order.get("type"), order.get("type", "").upper())
+    }.get(order.get("type"), order.get("type", "").upper()))
 
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -98,11 +105,11 @@ def build_docx(order: dict, content: dict, out_path: str,
                    align=WD_ALIGN_PARAGRAPH.CENTER)
 
     p = doc.add_paragraph()
-    _set_cell_font(p, "Mavzu: " + content.get("title", order.get("topic", "")),
+    _set_cell_font(p, L("topic", "Mavzu") + ": " + content.get("title", order.get("topic", "")),
                    size=18, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
 
     p = doc.add_paragraph()
-    _set_cell_font(p, "Fan: " + order.get("subject", ""),
+    _set_cell_font(p, L("subject", "Fan") + ": " + order.get("subject", ""),
                    size=14, align=WD_ALIGN_PARAGRAPH.CENTER)
 
     for _ in range(8):
@@ -112,7 +119,7 @@ def build_docx(order: dict, content: dict, out_path: str,
     student = (order.get("student_name") or "").strip()
     if student:
         p = doc.add_paragraph()
-        _set_cell_font(p, "Bajardi: " + student, size=14,
+        _set_cell_font(p, L("author", "Bajardi") + ": " + student, size=14,
                        align=WD_ALIGN_PARAGRAPH.RIGHT)
 
     p = doc.add_paragraph()
@@ -125,7 +132,7 @@ def build_docx(order: dict, content: dict, out_path: str,
     plan = content.get("plan") or []
     if plan:
         p = doc.add_paragraph()
-        _set_cell_font(p, "REJA", size=16, bold=True,
+        _set_cell_font(p, L("plan", "REJA"), size=16, bold=True,
                        align=WD_ALIGN_PARAGRAPH.CENTER)
         doc.add_paragraph()
         for item in plan:
@@ -158,7 +165,7 @@ def build_docx(order: dict, content: dict, out_path: str,
     if refs:
         doc.add_page_break()
         rp = doc.add_paragraph()
-        _set_cell_font(rp, "FOYDALANILGAN ADABIYOTLAR", size=15, bold=True,
+        _set_cell_font(rp, L("references", "FOYDALANILGAN ADABIYOTLAR"), size=15, bold=True,
                        align=WD_ALIGN_PARAGRAPH.CENTER)
         doc.add_paragraph()
         for i, ref in enumerate(refs, 1):

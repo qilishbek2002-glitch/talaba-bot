@@ -90,10 +90,15 @@ Talablar:
 - Matn ilmiy, mazmunli, mavzuga to'liq mos bo'lsin.
 - Kamida 3-5 ta bo'lim (kirish, asosiy bo'limlar, xulosa).
 - Har bo'lim bir necha xatboshidan iborat, "suv" (bo'sh gaplar) bo'lmasin.
+- "labels" obyektida titul varaq so'zlarini AYNAN {lang} ber (o'zbekcha emas!):
+  type = ishning turi nomi (bu "{type_label}" so'zini {lang} tarjimasi) KATTA HARFLARDA;
+  subject = "Fan" so'zi; topic = "Mavzu" so'zi; author = "Bajardi" so'zi;
+  plan = "Reja" so'zi KATTA; references = "Foydalanilgan adabiyotlar" iborasi KATTA.
 - Faqat quyidagi JSON formatda javob ber, boshqa hech narsa yozma:
 
 {{
   "title": "mavzu nomi",
+  "labels": {{"type":"ISH TURI","subject":"Fan","topic":"Mavzu","author":"Bajardi","plan":"REJA","references":"FOYDALANILGAN ADABIYOTLAR"}},
   "plan": ["Kirish", "bo'lim 1 nomi", "bo'lim 2 nomi", "Xulosa"],
   "sections": [
     {{"heading": "Kirish", "body": "matn (xatboshilar \\n bilan ajratilgan)"}},
@@ -110,6 +115,7 @@ Talablar:
         data = _gemini_json(config.MODEL_SIMPLE, prompt)
 
     data.setdefault("title", order.get("topic", ""))
+    data.setdefault("labels", {})
     data.setdefault("plan", [])
     data.setdefault("sections", [])
     data.setdefault("references", [])

@@ -93,6 +93,20 @@ def validate_init_data(init_data: str):
 
 # ---------------- BOT HANDLERLAR ----------------
 
+def open_app_kb(bal: int, lang: str) -> ReplyKeyboardMarkup:
+    """Ilovani ochadigan tugma — URL ichida DOIM yangi balans bo'ladi."""
+    base = config.WEBAPP_URL
+    sep = "&" if "?" in base else "?"
+    app_url = f"{base}{sep}t={int(time.time())}&bal={bal}"
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(
+            text=texts.t(lang, "open_app"),
+            web_app=WebAppInfo(url=app_url),
+        )]],
+        resize_keyboard=True,
+    )
+
+
 @dp.message(CommandStart())
 async def cmd_start(msg: Message, command: CommandObject):
     uid = msg.from_user.id
@@ -122,16 +136,7 @@ async def cmd_start(msg: Message, command: CommandObject):
     bal = db.get_balance(uid)
 
     # Har safar noyob manzil (keshsiz) + balansni manzilga qo'shamiz
-    base = config.WEBAPP_URL
-    sep = "&" if "?" in base else "?"
-    app_url = f"{base}{sep}t={int(time.time())}&bal={bal}"
-    kb = ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(
-            text=texts.t(lang, "open_app"),
-            web_app=WebAppInfo(url=app_url),
-        )]],
-        resize_keyboard=True,
-    )
+    kb = open_app_kb(bal, lang)
 
     # Asosiy xabar (Markdown)
     await msg.answer(
@@ -280,7 +285,8 @@ async def on_pay_decision(cb: CallbackQuery):
         bal = db.get_balance(user_id)
         try:
             await bot.send_message(user_id, texts.t(lang, "topup_approved",
-                                                    amount=amount, balance=bal))
+                                                    amount=amount, balance=bal),
+                                   reply_markup=open_app_kb(bal, lang))
         except Exception:
             pass
         await cb.message.edit_text(cb.message.text + f"\n\n✅ TASDIQLANDI (+{amount})")
@@ -326,11 +332,20 @@ async def process_order(user_id: int, order: dict, price: int, lang: str, order_
             os.remove(out_path)
         except Exception:
             pass
+        # Yangi balans + yangilangan tugma
+        bal_now = db.get_balance(user_id)
+        await bot.send_message(
+            user_id, f"💰 Yangi balansingiz: {bal_now} so'm",
+            reply_markup=open_app_kb(bal_now, lang))
     except Exception as e:
         db.add_balance(user_id, price)  # pulni qaytarish
         db.set_order_status(order_id, "error")
+        bal_now = db.get_balance(user_id)
         try:
-            await bot.send_message(user_id, texts.t(lang, "order_error"))
+            await bot.send_message(
+                user_id,
+                texts.t(lang, "order_error") + f"\n💰 Balansingiz: {bal_now} so'm",
+                reply_markup=open_app_kb(bal_now, lang))
         except Exception:
             pass
         print("ORDER ERROR:", e)

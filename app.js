@@ -118,6 +118,7 @@ $("submit").onclick = () => {
     topic,
     student_name: $("name").value.trim(),
     extra: $("extra").value.trim(),
+    images: $("imagesToggle").checked,
   }));
   // sendData ilovani yopadi, fayl chatga keladi
 };

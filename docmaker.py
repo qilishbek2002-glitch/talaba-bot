@@ -159,6 +159,17 @@ def build_docx(order: dict, content: dict, out_path: str,
             bp.paragraph_format.first_line_indent = Cm(1.25)
             bp.paragraph_format.line_spacing = 1.5
             bp.paragraph_format.space_after = Pt(6)
+        # Rasm (agar shu bo'limga biriktirilgan bo'lsa)
+        img_path = section.get("image_path")
+        if img_path and os.path.exists(img_path):
+            try:
+                pic_p = doc.add_paragraph()
+                pic_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                pic_p.add_run().add_picture(img_path, width=Cm(12))
+                pic_p.paragraph_format.space_before = Pt(6)
+                pic_p.paragraph_format.space_after = Pt(10)
+            except Exception:
+                pass
 
     # ---- ADABIYOTLAR ----
     refs = content.get("references") or []

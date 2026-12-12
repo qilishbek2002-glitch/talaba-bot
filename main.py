@@ -205,6 +205,7 @@ async def on_web_app_data(msg: Message):
             "student_name": data.get("student_name", ""),
             "language": data.get("language", "uz"),
             "extra": data.get("extra", ""),
+            "images": bool(data.get("images")),
         }
         try:
             pages = int(data.get("pages", 0))

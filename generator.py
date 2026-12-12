@@ -90,6 +90,7 @@ Talablar:
 - Matn ilmiy, mazmunli, mavzuga to'liq mos bo'lsin.
 - Kamida 3-5 ta bo'lim (kirish, asosiy bo'limlar, xulosa).
 - Har bo'lim bir necha xatboshidan iborat, "suv" (bo'sh gaplar) bo'lmasin.
+- Har bo'lim uchun rasm qidiruv so'zini INGLIZ tilida ber (image_query).
 - "labels" obyektida titul varaq so'zlarini AYNAN {lang} ber (o'zbekcha emas!):
   type = ishning turi nomi (bu "{type_label}" so'zini {lang} tarjimasi) KATTA HARFLARDA;
   subject = "Fan" so'zi; topic = "Mavzu" so'zi; author = "Bajardi" so'zi;
@@ -101,8 +102,8 @@ Talablar:
   "labels": {{"type":"ISH TURI","subject":"Fan","topic":"Mavzu","author":"Bajardi","plan":"REJA","references":"FOYDALANILGAN ADABIYOTLAR"}},
   "plan": ["Kirish", "bo'lim 1 nomi", "bo'lim 2 nomi", "Xulosa"],
   "sections": [
-    {{"heading": "Kirish", "body": "matn (xatboshilar \\n bilan ajratilgan)"}},
-    {{"heading": "bo'lim nomi", "body": "matn"}}
+    {{"heading": "Kirish", "body": "matn (xatboshilar \\n bilan ajratilgan)", "image_query": "english keyword"}},
+    {{"heading": "bo'lim nomi", "body": "matn", "image_query": "english keyword"}}
   ],
   "references": ["manba 1", "manba 2", "manba 3"]
 }}"""
@@ -119,6 +120,13 @@ Talablar:
     data.setdefault("plan", [])
     data.setdefault("sections", [])
     data.setdefault("references", [])
+    # Rasm faqat foydalanuvchi belgilagan bo'lsa — o'rtadagi bo'limlarga (ko'pi bilan 3 ta)
+    if bool(order.get("images")):
+        secs = data["sections"]
+        middle = secs[1:-1] if len(secs) > 2 else secs
+        for sec in middle[:3]:
+            q = sec.get("image_query") or data.get("title")
+            sec["image_path"] = fetch_image(q)
     return data
 
 
@@ -157,41 +165,62 @@ Talablar:
 
     data.setdefault("title", order.get("topic", ""))
     data.setdefault("slides", [])
-    # Rasmlarni yuklab, image_path qo'shish
-    for sl in data["slides"]:
-        q = sl.get("image_query") or data["title"]
-        sl["image_path"] = fetch_image(q)
+    # Rasm faqat foydalanuvchi belgilagan bo'lsa (vaqtni tejash uchun ko'pi bilan 10 ta)
+    want_images = bool(order.get("images"))
+    for i, sl in enumerate(data["slides"]):
+        if want_images and i < 10:
+            q = sl.get("image_query") or data["title"]
+            sl["image_path"] = fetch_image(q)
+        else:
+            sl["image_path"] = None
     return data
 
 
 # ---------- BEPUL RASM (Openverse, kalitsiz) ----------
 
 def fetch_image(query: str) -> str | None:
+    """Openverse'dan mavzuga mos rasm yuklaydi va JPEG'ga aylantiradi.
+    Thumbnail'ni afzal ko'radi (Openverse serveri JPEG beradi) va bir nechta
+    natijani sinaydi — biri ishlamasa keyingisiga o'tadi."""
     if not query:
         return None
+    from io import BytesIO
+    try:
+        from PIL import Image
+    except Exception:
+        Image = None
+
+    ua = {"User-Agent": "TalabaBot/1.0 (student document helper)"}
     try:
         url = "https://api.openverse.org/v1/images/?" + urllib.parse.urlencode({
-            "q": query, "page_size": 1, "license_type": "all",
-            "mature": "false",
+            "q": query, "page_size": 6, "license_type": "all", "mature": "false",
         })
-        with httpx.Client(timeout=15) as client:
-            r = client.get(url, headers={"User-Agent": "TalabaBot/1.0"})
+        with httpx.Client(timeout=12, follow_redirects=True) as client:
+            r = client.get(url, headers=ua)
             r.raise_for_status()
-            results = r.json().get("results", [])
-            if not results:
-                return None
-            img_url = results[0].get("url") or results[0].get("thumbnail")
-            if not img_url:
-                return None
-            img = client.get(img_url, headers={"User-Agent": "TalabaBot/1.0"})
-            img.raise_for_status()
-            suffix = ".jpg"
-            fd, path = tempfile.mkstemp(suffix=suffix)
-            with os.fdopen(fd, "wb") as f:
-                f.write(img.content)
-            return path
+            results = r.json().get("results", []) or []
+            for item in results:
+                img_src = item.get("thumbnail") or item.get("url")
+                if not img_src:
+                    continue
+                try:
+                    ir = client.get(img_src, headers=ua)
+                    ir.raise_for_status()
+                    fd, path = tempfile.mkstemp(suffix=".jpg")
+                    os.close(fd)
+                    if Image is not None:
+                        im = Image.open(BytesIO(ir.content)).convert("RGB")
+                        im.thumbnail((1280, 1280))
+                        im.save(path, "JPEG", quality=85)
+                    else:
+                        with open(path, "wb") as f:
+                            f.write(ir.content)
+                    return path
+                except Exception:
+                    continue
     except Exception:
         return None
+    return None
 
 
 # ---------- UMUMIY ----------

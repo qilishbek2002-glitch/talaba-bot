@@ -8,6 +8,9 @@ tg.ready();
 const PRICE_PER_PAGE = 500;
 const MIN_PAGES = 5;
 const MAX_PAGES = 60;
+const MAX_SLIDES = 25;   // slaydda 1 bet = 1 slayd; server ham 25 dan ko'pini qabul qilmaydi
+const isSlide = () => state.type === "slayd" || state.type === "canva";
+const maxPages = () => isSlide() ? MAX_SLIDES : MAX_PAGES;
 
 const params = new URLSearchParams(location.search);
 let balance = parseInt(params.get("bal") || "0");
@@ -26,7 +29,7 @@ function toast(msg){
 }
 
 function recalcPrice(){
-  const p = Math.max(MIN_PAGES, Math.min(MAX_PAGES, state.pages | 0));
+  const p = Math.max(MIN_PAGES, Math.min(maxPages(), state.pages | 0));
   $("price").textContent = fmt(p * PRICE_PER_PAGE);
 }
 
@@ -41,6 +44,8 @@ document.querySelectorAll("#typeGrid .card").forEach(c => {
     document.querySelectorAll("#typeGrid .card").forEach(x => x.classList.remove("active"));
     c.classList.add("active");
     state.type = c.dataset.type;
+    if (state.pages > maxPages()){ state.pages = maxPages(); $("pages").value = state.pages; }
+    recalcPrice();
     tg.HapticFeedback?.selectionChanged();
   };
 });
@@ -59,12 +64,12 @@ document.querySelectorAll("#quickPages button").forEach(b => {
     if (needBalanceStop()) return;
     document.querySelectorAll("#quickPages button").forEach(x => x.classList.remove("active"));
     b.classList.add("active");
-    state.pages = parseInt(b.dataset.p);
+    state.pages = Math.min(maxPages(), parseInt(b.dataset.p));
     $("pages").value = state.pages;
     recalcPrice();
   };
 });
-$("plus").onclick  = () => { if (needBalanceStop()) return; state.pages = Math.min(MAX_PAGES, (state.pages|0)+1); $("pages").value = state.pages; recalcPrice(); };
+$("plus").onclick  = () => { if (needBalanceStop()) return; state.pages = Math.min(maxPages(), (state.pages|0)+1); $("pages").value = state.pages; recalcPrice(); };
 $("minus").onclick = () => { if (needBalanceStop()) return; state.pages = Math.max(MIN_PAGES, (state.pages|0)-1); $("pages").value = state.pages; recalcPrice(); };
 $("pages").onfocus = () => { if (needBalanceStop()) $("pages").blur(); };
 $("pages").oninput = () => { state.pages = parseInt($("pages").value || "0"); recalcPrice(); };
@@ -100,7 +105,7 @@ $("submit").onclick = () => {
   const topic = $("topic").value.trim();
   if (!topic){ toast("Mavzuni yozing"); return; }
 
-  const pages = Math.max(MIN_PAGES, Math.min(MAX_PAGES, state.pages | 0));
+  const pages = Math.max(MIN_PAGES, Math.min(maxPages(), state.pages | 0));
   const price = pages * PRICE_PER_PAGE;
 
   if (balance < price){

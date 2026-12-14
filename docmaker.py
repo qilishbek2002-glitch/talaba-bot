@@ -35,8 +35,72 @@ from pptx.util import Inches, Pt as PptPt, Emu
 from pptx.dml.color import RGBColor as PptColor
 from pptx.enum.text import PP_ALIGN
 
+from docx.oxml import OxmlElement
+
 import datetime
 import os
+
+
+# Titul va sarlavhalar ish tiliga mos bo'lsin (ilgari hammasi o'zbekcha edi).
+# Qoraqalpoq va turkman so'zlarini bir tekshirib chiqing.
+LABELS = {
+    "uz": {"org": "O'ZBEKISTON RESPUBLIKASI OLIY TA'LIM MUASSASASI", "topic": "Mavzu",
+           "subject": "Fan", "by": "Bajardi", "plan": "REJA",
+           "refs": "FOYDALANILGAN ADABIYOTLAR",
+           "types": {"referat": "REFERAT", "mustaqil": "MUSTAQIL ISH",
+                     "kurs": "KURS ISHI", "esse": "ESSE"}},
+    "kaa": {"org": "ÓZBEKSTAN RESPUBLIKASÍ JOQARÍ BILIMLENDIRIW MEKEMESI", "topic": "Tema",
+            "subject": "Pán", "by": "Orınlaǵan", "plan": "JOBA",
+            "refs": "PAYDALANÍLǴAN ÁDEBIYATLAR",
+            "types": {"referat": "REFERAT", "mustaqil": "ÓZBETINSHE JUMÍS",
+                      "kurs": "KURS JUMÍSÍ", "esse": "ESSE"}},
+    "ru": {"org": "ВЫСШЕЕ УЧЕБНОЕ ЗАВЕДЕНИЕ РЕСПУБЛИКИ УЗБЕКИСТАН", "topic": "Тема",
+           "subject": "Предмет", "by": "Выполнил(а)", "plan": "ПЛАН",
+           "refs": "СПИСОК ИСПОЛЬЗОВАННОЙ ЛИТЕРАТУРЫ",
+           "types": {"referat": "РЕФЕРАТ", "mustaqil": "САМОСТОЯТЕЛЬНАЯ РАБОТА",
+                     "kurs": "КУРСОВАЯ РАБОТА", "esse": "ЭССЕ"}},
+    "kk": {"org": "ӨЗБЕКСТАН РЕСПУБЛИКАСЫНЫҢ ЖОҒАРЫ ОҚУ ОРНЫ", "topic": "Тақырып",
+           "subject": "Пән", "by": "Орындаған", "plan": "ЖОСПАР",
+           "refs": "ПАЙДАЛАНЫЛҒАН ӘДЕБИЕТТЕР",
+           "types": {"referat": "РЕФЕРАТ", "mustaqil": "ӨЗІНДІК ЖҰМЫС",
+                     "kurs": "КУРСТЫҚ ЖҰМЫС", "esse": "ЭССЕ"}},
+    "ky": {"org": "ӨЗБЕКСТАН РЕСПУБЛИКАСЫНЫН ЖОГОРКУ ОКУУ ЖАЙЫ", "topic": "Тема",
+           "subject": "Сабак", "by": "Аткарган", "plan": "ПЛАН",
+           "refs": "КОЛДОНУЛГАН АДАБИЯТТАР",
+           "types": {"referat": "РЕФЕРАТ", "mustaqil": "ӨЗ АЛДЫНЧА ИШ",
+                     "kurs": "КУРСТУК ИШ", "esse": "ЭССЕ"}},
+    "en": {"org": "HIGHER EDUCATION INSTITUTION OF THE REPUBLIC OF UZBEKISTAN",
+           "topic": "Topic", "subject": "Subject", "by": "Completed by",
+           "plan": "CONTENTS", "refs": "REFERENCES",
+           "types": {"referat": "REPORT", "mustaqil": "INDEPENDENT WORK",
+                     "kurs": "COURSE WORK", "esse": "ESSAY"}},
+    "tk": {"org": "ÖZBEGISTAN RESPUBLIKASYNYŇ ÝOKARY OKUW MEKDEBI", "topic": "Tema",
+           "subject": "Ders", "by": "Ýerine ýetiren", "plan": "MEÝILNAMA",
+           "refs": "PEÝDALANYLAN EDEBIÝATLAR",
+           "types": {"referat": "REFERAT", "mustaqil": "GARAŞSYZ IŞ",
+                     "kurs": "KURS IŞI", "esse": "ESSE"}},
+}
+
+
+def _labels(order: dict) -> dict:
+    return LABELS.get(order.get("language", "uz"), LABELS["uz"])
+
+
+def _add_page_numbers(section):
+    """Pastki o'rtada bet raqami (Word o'zi hisoblaydi)."""
+    p = section.footer.paragraphs[0]
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run = p.add_run()
+    for tag, text in (("begin", None), (None, "PAGE"), ("end", None)):
+        if tag:
+            el = OxmlElement("w:fldChar")
+            el.set(qn("w:fldCharType"), tag)
+        else:
+            el = OxmlElement("w:instrText")
+            el.set(qn("xml:space"), "preserve")
+            el.text = text
+        run._r.append(el)
+    section.different_first_page_header_footer = True  # titulda raqam yo'q
 
 
 # ---------- WORD ----------
@@ -58,7 +122,7 @@ def _set_cell_font(paragraph, text, size=14, bold=False, align=None,
 
 
 def build_docx(order: dict, content: dict, out_path: str,
-               org_name: str = "", card_owner: str = "") -> str:
+               org_name: str = "", city: str = "Nukus") -> str:
     """
     order: {"type","subject","topic","student_name","language","pages","extra"}
     """
@@ -76,25 +140,15 @@ def build_docx(order: dict, content: dict, out_path: str,
     sec.bottom_margin = Cm(2)
     sec.left_margin = Cm(3)
     sec.right_margin = Cm(1.5)
+    _add_page_numbers(sec)
+    L = _labels(order)
 
     # ---- TITUL VARAQ ----
-    # Tilga oid so'zlar: Gemini "labels" bergan bo'lsa shundan, bo'lmasa o'zbekcha zaxira
-    labels = content.get("labels") or {}
-
-    def L(key, default):
-        v = labels.get(key)
-        return v.strip() if isinstance(v, str) and v.strip() else default
-
-    doc_type_label = L("type", {
-        "referat": "REFERAT",
-        "mustaqil": "MUSTAQIL ISH",
-        "kurs": "KURS ISHI",
-        "esse": "ESSE",
-    }.get(order.get("type"), order.get("type", "").upper()))
+    doc_type_label = L["types"].get(order.get("type"), (order.get("type") or "").upper())
 
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    _set_cell_font(p, (org_name or "O'ZBEKISTON RESPUBLIKASI OLIY TA'LIM MUASSASASI"),
+    _set_cell_font(p, (org_name or L["org"]),
                    size=14, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
 
     for _ in range(6):
@@ -105,11 +159,11 @@ def build_docx(order: dict, content: dict, out_path: str,
                    align=WD_ALIGN_PARAGRAPH.CENTER)
 
     p = doc.add_paragraph()
-    _set_cell_font(p, L("topic", "Mavzu") + ": " + content.get("title", order.get("topic", "")),
+    _set_cell_font(p, L["topic"] + ": " + content.get("title", order.get("topic", "")),
                    size=18, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
 
     p = doc.add_paragraph()
-    _set_cell_font(p, L("subject", "Fan") + ": " + order.get("subject", ""),
+    _set_cell_font(p, L["subject"] + ": " + order.get("subject", ""),
                    size=14, align=WD_ALIGN_PARAGRAPH.CENTER)
 
     for _ in range(8):
@@ -119,11 +173,11 @@ def build_docx(order: dict, content: dict, out_path: str,
     student = (order.get("student_name") or "").strip()
     if student:
         p = doc.add_paragraph()
-        _set_cell_font(p, L("author", "Bajardi") + ": " + student, size=14,
+        _set_cell_font(p, L["by"] + ": " + student, size=14,
                        align=WD_ALIGN_PARAGRAPH.RIGHT)
 
     p = doc.add_paragraph()
-    _set_cell_font(p, "Nukus — " + str(datetime.date.today().year),
+    _set_cell_font(p, f"{city} — {datetime.date.today().year}",
                    size=14, align=WD_ALIGN_PARAGRAPH.CENTER)
 
     doc.add_page_break()
@@ -132,12 +186,13 @@ def build_docx(order: dict, content: dict, out_path: str,
     plan = content.get("plan") or []
     if plan:
         p = doc.add_paragraph()
-        _set_cell_font(p, L("plan", "REJA"), size=16, bold=True,
+        _set_cell_font(p, L["plan"], size=16, bold=True,
                        align=WD_ALIGN_PARAGRAPH.CENTER)
         doc.add_paragraph()
-        for item in plan:
+        for i, item in enumerate(plan, 1):
             pp = doc.add_paragraph()
-            _set_cell_font(pp, item, size=14)
+            item = str(item).lstrip("0123456789. ")
+            _set_cell_font(pp, f"{i}. {item}", size=14)
             pp.paragraph_format.space_after = Pt(6)
         doc.add_page_break()
 
@@ -159,14 +214,23 @@ def build_docx(order: dict, content: dict, out_path: str,
             bp.paragraph_format.first_line_indent = Cm(1.25)
             bp.paragraph_format.line_spacing = 1.5
             bp.paragraph_format.space_after = Pt(6)
-        # Rasm (agar shu bo'limga biriktirilgan bo'lsa)
+        # Rasm (foydalanuvchi "Rasm qo'shish"ni belgilagan bo'lsa)
         img_path = section.get("image_path")
         if img_path and os.path.exists(img_path):
             try:
                 pic_p = doc.add_paragraph()
                 pic_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                pic_p.add_run().add_picture(img_path, width=Cm(12))
+                pic = pic_p.add_run().add_picture(img_path, width=Cm(12))
+                max_h = Cm(12)  # juda baland rasm butun betni egallamasin
+                if pic.height > max_h:
+                    ratio = max_h / pic.height
+                    pic.height = max_h
+                    pic.width = int(pic.width * ratio)
                 pic_p.paragraph_format.space_before = Pt(6)
+                credit = (section.get("image_credit") or "").strip()
+                if credit:  # litsenziya muallifni ko'rsatishni talab qiladi
+                    cp = doc.add_paragraph()
+                    _set_cell_font(cp, credit, size=9, align=WD_ALIGN_PARAGRAPH.CENTER)
                 pic_p.paragraph_format.space_after = Pt(10)
             except Exception:
                 pass
@@ -176,7 +240,7 @@ def build_docx(order: dict, content: dict, out_path: str,
     if refs:
         doc.add_page_break()
         rp = doc.add_paragraph()
-        _set_cell_font(rp, L("references", "FOYDALANILGAN ADABIYOTLAR"), size=15, bold=True,
+        _set_cell_font(rp, L["refs"], size=15, bold=True,
                        align=WD_ALIGN_PARAGRAPH.CENTER)
         doc.add_paragraph()
         for i, ref in enumerate(refs, 1):
@@ -271,8 +335,21 @@ def build_pptx(order: dict, content: dict, out_path: str,
         # Rasm (o'ngda)
         if has_img:
             try:
-                s.shapes.add_picture(img_path, Inches(8.3), Inches(1.6),
-                                     width=Inches(4.3))
+                pic = s.shapes.add_picture(img_path, Inches(8.3), Inches(1.6),
+                                           width=Inches(4.3))
+                max_h = Inches(5.0)  # rasm slayddan chiqib ketmasin
+                if pic.height > max_h:
+                    ratio = max_h / pic.height
+                    pic.height = max_h
+                    pic.width = int(pic.width * ratio)
+                credit = (sl.get("image_credit") or "").strip()
+                if credit:  # litsenziya muallifni ko'rsatishni talab qiladi
+                    cb = s.shapes.add_textbox(Inches(8.3), pic.top + pic.height + Inches(0.05),
+                                              Inches(4.3), Inches(0.5))
+                    cb.text_frame.word_wrap = True
+                    cr = cb.text_frame.paragraphs[0].add_run()
+                    cr.text = credit
+                    cr.font.size = PptPt(9); cr.font.color.rgb = MUTED; cr.font.name = "Arial"
             except Exception:
                 pass
 
@@ -303,7 +380,7 @@ if __name__ == "__main__":
     order_word = {"type": "referat", "subject": "Informatika",
                   "topic": mock_word["title"], "student_name": "Xojaniyazov Qilichbek",
                   "language": "uz", "pages": 10, "extra": ""}
-    build_docx(order_word, mock_word, "/home/claude/talaba_bot/test_referat.docx")
+    build_docx(order_word, mock_word, "test_referat.docx")
     print("Word OK -> test_referat.docx")
 
     mock_slide = {
@@ -320,5 +397,5 @@ if __name__ == "__main__":
     order_slide = {"type": "slayd", "subject": "Informatika",
                    "topic": mock_slide["title"], "student_name": "",
                    "language": "uz", "pages": 10, "extra": ""}
-    build_pptx(order_slide, mock_slide, "/home/claude/talaba_bot/test_slayd.pptx")
+    build_pptx(order_slide, mock_slide, "test_slayd.pptx")
     print("PPTX OK -> test_slayd.pptx")

@@ -39,11 +39,53 @@ import texts
 import generator
 import docmaker
 
-# Token bo'lmasa ham import/test uchun to'xtab qolmasin (format bo'yicha vaqtinchalik)
-_TOKEN = config.BOT_TOKEN or "0000000000:AAaaAAaaAAaaAAaaAAaaAAaaAAaaAAaa012"
+# Token bo'lmasa ham import/test uchun to'xtab qolmasin.
+# Soxta tokenni kodga matn qilib YOZMAYMIZ: GitHub uni "ochiq qolgan token" deb ogohlantiradi.
+_TOKEN = config.BOT_TOKEN or ("1" * 10 + ":" + "x" * 35)
 bot = Bot(_TOKEN,
           default=DefaultBotProperties(parse_mode=ParseMode.MARKDOWN))
 dp = Dispatcher()
+
+# Fon vazifalarini xotirada ushlab turamiz (aks holda Python ularni o'chirib yuborishi mumkin)
+_bg_tasks = set()
+
+
+def spawn(coro):
+    task = asyncio.create_task(coro)
+    _bg_tasks.add(task)
+    task.add_done_callback(_bg_tasks.discard)
+    return task
+
+
+def menu_kb(uid: int, lang: str) -> ReplyKeyboardMarkup:
+    """Ilova tugmasi. Balans manzilga yoziladi, shuning uchun balans o'zgarganda
+    tugmani YANGILAB yuboramiz (aks holda ilova eski balansni ko'rsatadi)."""
+    bal = db.get_balance(uid)
+    base = config.WEBAPP_URL
+    sep = "&" if "?" in base else "?"
+    app_url = f"{base}{sep}t={int(time.time())}&bal={bal}"
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text=texts.t(lang, "open_app"),
+                                  web_app=WebAppInfo(url=app_url))]],
+        resize_keyboard=True,
+    )
+
+
+async def notify_admin(text: str, **kw):
+    """Adminga oddiy matn (Markdown emas: ism yoki @username dagi _ belgisi xabarni buzmasin)."""
+    if not config.ADMIN_ID:
+        return
+    try:
+        await bot.send_message(config.ADMIN_ID, text, parse_mode=None, **kw)
+    except Exception as e:
+        print("ADMIN NOTIFY ERROR:", e)
+
+
+def pay_kb(pay_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"pay:ok:{pay_id}"),
+        InlineKeyboardButton(text="❌ Rad etish", callback_data=f"pay:no:{pay_id}"),
+    ]])
 
 
 # ---------------- TELEGRAM initData TEKSHIRISH ----------------
@@ -93,20 +135,6 @@ def validate_init_data(init_data: str):
 
 # ---------------- BOT HANDLERLAR ----------------
 
-def open_app_kb(bal: int, lang: str) -> ReplyKeyboardMarkup:
-    """Ilovani ochadigan tugma — URL ichida DOIM yangi balans bo'ladi."""
-    base = config.WEBAPP_URL
-    sep = "&" if "?" in base else "?"
-    app_url = f"{base}{sep}t={int(time.time())}&bal={bal}"
-    return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(
-            text=texts.t(lang, "open_app"),
-            web_app=WebAppInfo(url=app_url),
-        )]],
-        resize_keyboard=True,
-    )
-
-
 @dp.message(CommandStart())
 async def cmd_start(msg: Message, command: CommandObject):
     uid = msg.from_user.id
@@ -120,28 +148,27 @@ async def cmd_start(msg: Message, command: CommandObject):
             ref_id = int(args[3:])
         except ValueError:
             ref_id = 0
+        # Bonus DARHOL berilmaydi: soxta akkauntlar bilan bepul pul yig'ib bo'lmasin.
+        # Do'st birinchi marta balansini to'ldirganda beriladi (on_pay_decision).
         if ref_id and ref_id != uid and db.get_user(ref_id):
             if db.set_referrer(uid, ref_id):
-                db.add_balance(ref_id, config.REFERRAL_BONUS)
                 try:
                     await bot.send_message(
                         ref_id,
                         f"🎉 Yangi do'st qo'shildi!\n"
-                        f"+{config.REFERRAL_BONUS} so'm balansingizga qo'shildi.\n"
-                        f"Balansingiz: {db.get_balance(ref_id)} so'm")
+                        f"U birinchi marta balansini to'ldirganda sizga "
+                        f"+{config.REFERRAL_BONUS} so'm bonus beriladi.",
+                        parse_mode=None)
                 except Exception:
                     pass
 
     lang = (db.get_user(uid) or {}).get("lang", "uz")
     bal = db.get_balance(uid)
 
-    # Har safar noyob manzil (keshsiz) + balansni manzilga qo'shamiz
-    kb = open_app_kb(bal, lang)
-
     # Asosiy xabar (Markdown)
     await msg.answer(
         texts.t(lang, "start") + f"\n\n💰 Balansingiz: {bal} so'm",
-        reply_markup=kb,
+        reply_markup=menu_kb(uid, lang),
     )
 
     # Referal havola - ALOHIDA, oddiy matn (link ichidagi _ Markdown'ni buzmasligi uchun)
@@ -151,6 +178,7 @@ async def cmd_start(msg: Message, command: CommandObject):
         await msg.answer(
             f"👥 Do'st taklif qiling — har bir do'st uchun "
             f"{config.REFERRAL_BONUS} so'm bonus!\n"
+            f"(do'stingiz birinchi marta to'lov qilganda)\n"
             f"Sizning havolangiz:\n{ref_link}",
             parse_mode=None,
         )
@@ -178,20 +206,16 @@ async def on_web_app_data(msg: Message):
         if amount < 1000:
             await msg.answer("Kamida 1000 so'm.")
             return
+        if amount > 2_000_000:
+            await msg.answer("Eng ko'pi 2 000 000 so'm.")
+            return
         pay_id = db.create_payment(uid, amount)
-        if config.ADMIN_ID:
-            akb = InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"pay:ok:{pay_id}"),
-                InlineKeyboardButton(text="❌ Rad etish", callback_data=f"pay:no:{pay_id}"),
-            ]])
-            txt = (f"💳 To'ldirish so'rovi #{pay_id}\n"
-                   f"Foydalanuvchi: {msg.from_user.full_name} "
-                   f"(@{msg.from_user.username or '—'})\n"
-                   f"ID: `{uid}`\nSumma: *{amount} so'm*")
-            try:
-                await bot.send_message(config.ADMIN_ID, txt, reply_markup=akb)
-            except Exception:
-                pass
+        await notify_admin(
+            f"💳 To'ldirish so'rovi #{pay_id}\n"
+            f"Foydalanuvchi: {msg.from_user.full_name} "
+            f"(@{msg.from_user.username or '—'})\n"
+            f"ID: {uid}\nSumma: {amount} so'm\n\n"
+            f"Chek rasmi kelgach, shu raqamli so'rov bilan birga keladi.")
         info = texts.t(lang, "topup_info", card=config.CARD_NUMBER,
                        owner=config.CARD_OWNER, amount=amount)
         await msg.answer(info)
@@ -211,23 +235,21 @@ async def on_web_app_data(msg: Message):
             pages = int(data.get("pages", 0))
         except Exception:
             pages = 0
-        if pages < config.MIN_PAGES or pages > config.MAX_PAGES:
-            await msg.answer("Bet soni noto'g'ri.")
+        max_pages = config.MAX_SLIDES if order["type"] in ("slayd", "canva") else config.MAX_PAGES
+        if pages < config.MIN_PAGES or pages > max_pages:
+            await msg.answer(f"Bet soni {config.MIN_PAGES}–{max_pages} oralig'ida bo'lsin.")
             return
         order["pages"] = pages
         if not order["topic"]:
             await msg.answer("Mavzu kiritilmagan.")
             return
         price = pages * config.PRICE_PER_PAGE
-        bal = db.get_balance(uid)
-        if bal < price:
-            await msg.answer(texts.t(lang, "insufficient", price=price, balance=bal))
-            return
         if not db.deduct_balance(uid, price):
-            await msg.answer(texts.t(lang, "insufficient", price=price, balance=bal))
+            await msg.answer(texts.t(lang, "insufficient", price=price,
+                                     balance=db.get_balance(uid)))
             return
         order_id = db.create_order(uid, order, price)
-        asyncio.create_task(process_order(uid, order, price, lang, order_id))
+        spawn(process_order(uid, order, price, lang, order_id))
         return
 
 
@@ -242,25 +264,40 @@ async def cmd_admin(msg: Message):
     if msg.from_user.id != config.ADMIN_ID:
         return
     s = db.stats()
-    await msg.answer(f"📊 *Admin panel*\n\n"
+    pend = db.pending_payments(10)
+    lines = [f"#{p['id']}: {p['amount']} so'm, ID {p['user_id']}" for p in pend]
+    await msg.answer(f"📊 Admin panel\n\n"
                      f"👥 Foydalanuvchilar: {s['users']}\n"
                      f"📄 Buyurtmalar: {s['orders']}\n"
-                     f"💵 Umumiy tushum: {s['income']} so'm")
+                     f"💵 Umumiy tushum: {s['income']} so'm\n\n"
+                     f"⏳ Kutilayotgan to'lovlar: {len(pend)}\n" + "\n".join(lines),
+                     parse_mode=None)
 
 
 # Chek rasmi -> adminga uzatish (foydalanuvchi to'lov qilgach chek yuboradi)
 @dp.message(F.photo)
 async def on_receipt(msg: Message):
+    uid = msg.from_user.id
+    lang = (db.get_user(uid) or {}).get("lang", "uz")
+    pay = db.last_pending_payment(uid)
+    if not pay:
+        await msg.answer("Avval ilovada “+ To'ldirish” tugmasini bosib, summani yuboring. "
+                         "Keyin chek rasmini shu yerga yuboring.", parse_mode=None)
+        return
     if config.ADMIN_ID:
-        cap = (f"🧾 Chek keldi\n"
+        # Chek rasmi to'lov raqami va tugmalar bilan BIRGA keladi —
+        # admin qaysi chek qaysi so'rovga tegishli ekanini adashtirmaydi
+        cap = (f"🧾 Chek: so'rov #{pay['id']}\n"
+               f"Summa: {pay['amount']} so'm\n"
                f"Foydalanuvchi: {msg.from_user.full_name} "
                f"(@{msg.from_user.username or '—'})\n"
-               f"ID: `{msg.from_user.id}`")
+               f"ID: {uid}\n\n"
+               f"Kartaga shu summa kelganini tekshirib, keyin tasdiqlang.")
         try:
-            await bot.send_photo(config.ADMIN_ID, msg.photo[-1].file_id, caption=cap)
-        except Exception:
-            pass
-    lang = (db.get_user(msg.from_user.id) or {}).get("lang", "uz")
+            await bot.send_photo(config.ADMIN_ID, msg.photo[-1].file_id, caption=cap,
+                                 parse_mode=None, reply_markup=pay_kb(pay["id"]))
+        except Exception as e:
+            print("RECEIPT FORWARD ERROR:", e)
     await msg.answer(texts.t(lang, "topup_sent"))
 
 
@@ -271,56 +308,86 @@ async def on_pay_decision(cb: CallbackQuery):
         await cb.answer("Faqat admin uchun", show_alert=True)
         return
     _, action, pay_id = cb.data.split(":")
-    pay = db.get_payment(int(pay_id))
-    if not pay or pay["status"] != "pending":
+    # Bitta so'rovda: faqat "kutilayotgan" to'lov o'zgaradi -> ikki marta bosilsa ham
+    # pul ikki marta qo'shilmaydi
+    pay = db.decide_payment(int(pay_id), approve=(action == "ok"))
+    if not pay:
         await cb.answer("Allaqachon ko'rib chiqilgan yoki topilmadi", show_alert=True)
         return
+    await cb.answer()
 
     user_id = pay["user_id"]
     amount = pay["amount"]
     lang = (db.get_user(user_id) or {}).get("lang", "uz")
 
     if action == "ok":
-        db.add_balance(user_id, amount)
-        db.set_payment_status(int(pay_id), "approved")
-        bal = db.get_balance(user_id)
+        mark = f"\n\n✅ TASDIQLANDI (+{amount})"
         try:
-            await bot.send_message(user_id, texts.t(lang, "topup_approved",
-                                                    amount=amount, balance=bal),
-                                   reply_markup=open_app_kb(bal, lang))
+            await bot.send_message(user_id, texts.t(lang, "topup_approved", amount=amount,
+                                                    balance=db.get_balance(user_id)),
+                                   reply_markup=menu_kb(user_id, lang))
         except Exception:
             pass
-        await cb.message.edit_text(cb.message.text + f"\n\n✅ TASDIQLANDI (+{amount})")
+        # Referal bonusi: do'st birinchi marta to'laganda
+        ref_id = db.claim_referral_bonus(user_id, config.REFERRAL_BONUS)
+        if ref_id:
+            ref_lang = (db.get_user(ref_id) or {}).get("lang", "uz")
+            try:
+                await bot.send_message(
+                    ref_id, f"🎉 Do'stingiz to'lov qildi! +{config.REFERRAL_BONUS} so'm bonus.\n"
+                            f"Balansingiz: {db.get_balance(ref_id)} so'm",
+                    parse_mode=None, reply_markup=menu_kb(ref_id, ref_lang))
+            except Exception:
+                pass
     else:
-        db.set_payment_status(int(pay_id), "rejected")
+        mark = "\n\n❌ RAD ETILDI"
         try:
             await bot.send_message(user_id, texts.t(lang, "topup_rejected"))
         except Exception:
             pass
-        await cb.message.edit_text(cb.message.text + "\n\n❌ RAD ETILDI")
-    await cb.answer()
+
+    try:
+        if cb.message.photo:
+            await cb.message.edit_caption(caption=(cb.message.caption or "") + mark,
+                                          parse_mode=None)
+        else:
+            await cb.message.edit_text((cb.message.text or "") + mark, parse_mode=None)
+    except Exception as e:
+        print("EDIT ADMIN MSG ERROR:", e)
 
 
 # ---------------- BUYURTMANI TAYYORLASH (fon rejimida) ----------------
 
+def _make_file(order: dict, out_path: str) -> None:
+    """Sekin ish (AI + fayl yasash) — alohida oqimda bajariladi."""
+    content = generator.generate(order)
+    try:
+        if order.get("type") in ("slayd", "canva"):
+            docmaker.build_pptx(order, content, out_path, config.ORG_NAME)
+        else:
+            docmaker.build_docx(order, content, out_path, config.ORG_NAME, config.CITY)
+    finally:
+        # Slayd rasmlari vaqtinchalik fayllar — diskni to'ldirmasin
+        for sl in content.get("slides", []) or []:
+            if sl.get("image_path"):
+                try:
+                    os.remove(sl["image_path"])
+                except Exception:
+                    pass
+
+
 async def process_order(user_id: int, order: dict, price: int, lang: str, order_id: int):
     loop = asyncio.get_running_loop()
+    is_slide = order.get("type") in ("slayd", "canva")
+    suffix = ".pptx" if is_slide else ".docx"
+    fd, out_path = tempfile.mkstemp(suffix=suffix)
+    os.close(fd)
     try:
+        db.set_order_status(order_id, "processing")
         await bot.send_message(user_id, texts.t(lang, "order_received"))
-        content = await loop.run_in_executor(None, generator.generate, order)
-
-        is_slide = order.get("type") in ("slayd", "canva")
-        suffix = ".pptx" if is_slide else ".docx"
-        fd, out_path = tempfile.mkstemp(suffix=suffix)
-        os.close(fd)
-
-        if is_slide:
-            await loop.run_in_executor(
-                None, docmaker.build_pptx, order, content, out_path, config.ORG_NAME)
-        else:
-            await loop.run_in_executor(
-                None, docmaker.build_docx, order, content, out_path,
-                config.ORG_NAME, config.CARD_OWNER)
+        # Cheksiz kutib qolmaslik uchun vaqt chegarasi
+        await asyncio.wait_for(loop.run_in_executor(None, _make_file, order, out_path),
+                               timeout=config.GEN_TIMEOUT)
 
         safe_topic = "".join(c for c in order.get("topic", "ish")
                              if c.isalnum() or c in " _-")[:40].strip() or "ish"
@@ -329,27 +396,28 @@ async def process_order(user_id: int, order: dict, price: int, lang: str, order_
         await bot.send_message(user_id, texts.t(lang, "order_ready"))
         await bot.send_document(user_id, FSInputFile(out_path, filename=fname))
         db.set_order_status(order_id, "done")
+        await bot.send_message(user_id, f"💰 Yangi balansingiz: {db.get_balance(user_id)} so'm",
+                               reply_markup=menu_kb(user_id, lang))
+    except Exception as e:
+        refunded = db.fail_order(order_id)  # pul faqat bir marta qaytadi
+        print(f"ORDER ERROR #{order_id}:", repr(e))
+        if refunded:
+            try:
+                await bot.send_message(
+                    user_id,
+                    texts.t(lang, "order_error") + f"\n💰 Balansingiz: {db.get_balance(user_id)} so'm",
+                    reply_markup=menu_kb(user_id, lang))
+            except Exception:
+                pass
+        await notify_admin(f"⚠️ Buyurtma #{order_id} xato bilan tugadi "
+                           f"({order.get('type')}, {order.get('pages')} bet). "
+                           f"Pul qaytarildi: {'ha' if refunded else 'yo‘q'}.\n"
+                           f"Xato: {type(e).__name__}: {str(e)[:300]}")
+    finally:
         try:
             os.remove(out_path)
         except Exception:
             pass
-        # Yangi balans + yangilangan tugma
-        bal_now = db.get_balance(user_id)
-        await bot.send_message(
-            user_id, f"💰 Yangi balansingiz: {bal_now} so'm",
-            reply_markup=open_app_kb(bal_now, lang))
-    except Exception as e:
-        db.add_balance(user_id, price)  # pulni qaytarish
-        db.set_order_status(order_id, "error")
-        bal_now = db.get_balance(user_id)
-        try:
-            await bot.send_message(
-                user_id,
-                texts.t(lang, "order_error") + f"\n💰 Balansingiz: {bal_now} so'm",
-                reply_markup=open_app_kb(bal_now, lang))
-        except Exception:
-            pass
-        print("ORDER ERROR:", e)
 
 
 # ---------------- API ENDPOINTLAR ----------------
@@ -401,22 +469,20 @@ async def api_order(request):
         pages = int(order.get("pages", 0))
     except Exception:
         pages = 0
-    if pages < config.MIN_PAGES or pages > config.MAX_PAGES:
+    max_pages = config.MAX_SLIDES if order.get("type") in ("slayd", "canva") else config.MAX_PAGES
+    if pages < config.MIN_PAGES or pages > max_pages or not order.get("topic"):
         return _cors(web.json_response({"ok": False, "error": "pages"}, status=400))
+    order["pages"] = pages
 
     price = pages * config.PRICE_PER_PAGE
     bal = db.get_balance(uid)
-    if bal < price:
-        return _cors(web.json_response(
-            {"ok": False, "error": "balance", "price": price, "balance": bal}, status=402))
-
     if not db.deduct_balance(uid, price):
         return _cors(web.json_response(
             {"ok": False, "error": "balance", "price": price, "balance": bal}, status=402))
 
     order_id = db.create_order(uid, order, price)
     # Fon rejimida tayyorlash
-    asyncio.create_task(process_order(uid, order, price, lang, order_id))
+    spawn(process_order(uid, order, price, lang, order_id))
     return _cors(web.json_response({"ok": True, "price": price,
                                     "balance": db.get_balance(uid)}))
 
@@ -431,28 +497,17 @@ async def api_topup(request):
         amount = int(data.get("amount", 0))
     except Exception:
         amount = 0
-    if amount < 1000:
+    if amount < 1000 or amount > 2_000_000:
         return _cors(web.json_response({"ok": False, "error": "amount"}, status=400))
 
     pay_id = db.create_payment(uid, amount)
     lang = (db.get_user(uid) or {}).get("lang", "uz")
 
-    # Adminga tasdiq tugmasi bilan yuborish
-    if config.ADMIN_ID:
-        kb = InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"pay:ok:{pay_id}"),
-            InlineKeyboardButton(text="❌ Rad etish", callback_data=f"pay:no:{pay_id}"),
-        ]])
-        txt = (f"💳 To'ldirish so'rovi #{pay_id}\n"
-               f"Foydalanuvchi: {user.get('first_name','')} "
-               f"(@{user.get('username','—')})\n"
-               f"ID: `{uid}`\n"
-               f"Summa: *{amount} so'm*\n\n"
-               f"Chekni kutib, tekshirib tasdiqlang.")
-        try:
-            await bot.send_message(config.ADMIN_ID, txt, reply_markup=kb)
-        except Exception:
-            pass
+    await notify_admin(f"💳 To'ldirish so'rovi #{pay_id}\n"
+                       f"Foydalanuvchi: {user.get('first_name','')} "
+                       f"(@{user.get('username','—')})\n"
+                       f"ID: {uid}\nSumma: {amount} so'm\n\n"
+                       f"Chek rasmi kelgach, tugmalar bilan birga keladi.")
 
     # Foydalanuvchiga karta ma'lumoti
     info = texts.t(lang, "topup_info", card=config.CARD_NUMBER,
@@ -489,22 +544,49 @@ async def serve_js(request):
 # ---------------- WEBHOOK & ISHGA TUSHIRISH ----------------
 
 async def handle_webhook(request):
-    if request.match_info.get("secret") != config.WEBHOOK_SECRET:
+    # Telegram har so'rovda maxfiy so'zni sarlavhada yuboradi. Usiz kelgan so'rov soxta:
+    # aks holda har kim "admin tasdiqladi" degan soxta xabar yuborib balans qo'sha oladi.
+    got = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if not config.WEBHOOK_SECRET or not hmac.compare_digest(got, config.WEBHOOK_SECRET):
         return web.Response(status=403)
-    update = await request.json()
     from aiogram.types import Update
-    await dp.feed_update(bot, Update(**update))
+    update = Update.model_validate(await request.json(), context={"bot": bot})
+    # Telegramga darhol javob qaytaramiz, xabarni fonda ishlaymiz
+    spawn(dp.feed_update(bot, update))
     return web.Response()
+
+
+async def stale_orders_loop():
+    """Har 5 daqiqada: server qayta ishga tushgani sabab osilib qolgan buyurtmalar
+    pulini qaytaradi va foydalanuvchiga xabar beradi."""
+    while True:
+        try:
+            for r in db.refund_stale_orders(config.GEN_TIMEOUT + 300):
+                lang = (db.get_user(r["user_id"]) or {}).get("lang", "uz")
+                try:
+                    await bot.send_message(r["user_id"], texts.t(lang, "order_error"),
+                                           reply_markup=menu_kb(r["user_id"], lang))
+                except Exception:
+                    pass
+                await notify_admin(f"↩️ Osilib qolgan buyurtma #{r['id']} uchun "
+                                   f"{r['price']} so'm qaytarildi.")
+        except Exception as e:
+            print("STALE ORDERS ERROR:", e)
+        await asyncio.sleep(300)
 
 
 async def on_startup(app):
     db.init()
     if config.BASE_URL:
-        url = f"{config.BASE_URL}/webhook/{config.WEBHOOK_SECRET}"
-        await bot.set_webhook(url, drop_pending_updates=True)
+        if not config.WEBHOOK_SECRET:
+            raise RuntimeError("WEBHOOK_SECRET o'rnatilmagan (Render → Environment)")
+        url = f"{config.BASE_URL}/webhook"
+        await bot.set_webhook(url, secret_token=config.WEBHOOK_SECRET,
+                              drop_pending_updates=False)
         print("Webhook o'rnatildi:", url)
     else:
         print("BASE_URL yo'q — webhook o'rnatilmadi (sinov rejimi)")
+    spawn(stale_orders_loop())
 
 
 def build_app():
@@ -514,7 +596,7 @@ def build_app():
     app.router.add_get("/style.css", serve_css)
     app.router.add_get("/app.js", serve_js)
     app.router.add_get("/healthz", health)
-    app.router.add_post("/webhook/{secret}", handle_webhook)
+    app.router.add_post("/webhook", handle_webhook)
     app.router.add_post("/api/me", api_me)
     app.router.add_post("/api/order", api_order)
     app.router.add_post("/api/topup", api_topup)

@@ -31,8 +31,8 @@ from aiogram.enums import ParseMode
 from aiogram.filters import CommandStart, Command, CommandObject
 from aiogram.types import (
     Message, WebAppInfo, FSInputFile,
-    ReplyKeyboardMarkup, KeyboardButton,
-    InlineKeyboardMarkup, InlineKeyboardButton,
+    ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove,
+    InlineKeyboardMarkup, InlineKeyboardButton, LoginUrl,
     CallbackQuery,
 )
 
@@ -157,18 +157,16 @@ def _set_session_cookie(resp, uid: int):
 
 # ---------------- BOT HANDLERLAR ----------------
 
-def open_app_kb(bal: int, lang: str) -> ReplyKeyboardMarkup:
-    """Ilovani ochadigan tugma — URL ichida DOIM yangi balans bo'ladi."""
-    base = config.WEBAPP_URL
-    sep = "&" if "?" in base else "?"
-    app_url = f"{base}{sep}t={int(time.time())}&bal={bal}"
-    return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(
-            text=texts.t(lang, "open_app"),
-            web_app=WebAppInfo(url=app_url),
-        )]],
-        resize_keyboard=True,
-    )
+def site_base() -> str:
+    return (config.BASE_URL or config.WEBAPP_URL or "").rstrip("/")
+
+
+def open_app_kb(bal: int = 0, lang: str = "uz") -> InlineKeyboardMarkup:
+    """Saytga kirish tugmasi — Telegram Login URL: sayt allaqachon kirilgan holda ochiladi."""
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text="🌐 Saytga kirish",
+        login_url=LoginUrl(url=f"{site_base()}/auth/telegram", request_write_access=True),
+    )]])
 
 
 @dp.message(CommandStart())
@@ -199,25 +197,22 @@ async def cmd_start(msg: Message, command: CommandObject):
     lang = (db.get_user(uid) or {}).get("lang", "uz")
     bal = db.get_balance(uid)
 
-    # Har safar noyob manzil (keshsiz) + balansni manzilga qo'shamiz
-    kb = open_app_kb(bal, lang)
-
-    # Asosiy xabar (Markdown)
+    # Asosiy xabar — eski Mini App tugmasini olib tashlaymiz
     await msg.answer(
         texts.t(lang, "start") + f"\n\n💰 Balansingiz: {bal} so'm",
-        reply_markup=kb,
+        reply_markup=ReplyKeyboardRemove(),
     )
 
-    # Saytni brauzerда ochish havolasi (kompyuterda qulay) — oddiy matn
-    if config.WEBAPP_URL:
-        try:
-            await msg.answer(
-                f"🌐 Saytni brauzerda ham ochishingiz mumkin "
-                f"(kompyuterda qulay):\n{config.WEBAPP_URL}",
-                parse_mode=None,
-            )
-        except Exception:
-            pass
+    # Saytga kirish tugmasi (bossa — sayt kirilgan holda ochiladi)
+    try:
+        await msg.answer(
+            "👇 Saytga kirish uchun tugmani bosing:\n"
+            f"{site_base()}",
+            reply_markup=open_app_kb(bal, lang),
+            parse_mode=None,
+        )
+    except Exception as e:
+        print("start button xato:", e)
 
     # Referal havola - ALOHIDA, oddiy matn (link ichidagi _ Markdown'ni buzmasligi uchun)
     try:
@@ -487,6 +482,22 @@ async def api_login(request):
     return resp
 
 
+async def auth_telegram(request):
+    """Botdagi 'Saytga kirish' (Login URL) tugmasi shu yerga keladi — tekshirib, kirgizadi."""
+    data = dict(request.query)
+    user = validate_login_widget(data)
+    resp = web.Response(status=302, headers={"Location": "/"})
+    if user and user.get("id"):
+        uid = int(user["id"])
+        db.ensure_user(uid, user.get("username", "") or "",
+                       ((user.get("first_name", "") or "") + " " +
+                        (user.get("last_name", "") or "")).strip())
+        _set_session_cookie(resp, uid)
+    else:
+        print("AUTH URL: tekshiruvdan o'tmadi")
+    return resp
+
+
 async def api_logout(request):
     resp = web.json_response({"ok": True})
     resp.del_cookie("sid", path="/")
@@ -679,6 +690,7 @@ def build_app():
     # Sayt API
     app.router.add_get("/api/pubconfig", api_pubconfig)
     app.router.add_post("/api/login", api_login)
+    app.router.add_get("/auth/telegram", auth_telegram)
     app.router.add_post("/api/logout", api_logout)
     app.router.add_get("/api/me", api_me)
     app.router.add_post("/api/order", api_order)

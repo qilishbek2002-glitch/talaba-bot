@@ -9,10 +9,13 @@ Rasmlar: Openverse (kalitsiz, bepul) dan mavzuga mos rasm yuklanadi.
 """
 
 import json
+import math
 import os
 import re
 import tempfile
+import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
@@ -36,9 +39,16 @@ LANG_NAME = {
 }
 
 
+# O'lchangan: bizning Word formatida (TNR 14, 1.5 interval) 1 bet ≈ 230 so'z.
+# Biroz ortig'i bilan so'raymiz — bet soni kam chiqmasin.
+WORDS_PER_PAGE = 230
+LEAF_WORDS = 700          # bitta so'rovda AI ishonchli yozadigan hajm
+SERVICE_PAGES = 3         # titul + reja + adabiyotlar
+
+
 def _words_for_pages(pages: int) -> int:
-    # Taxminan 1 bet ≈ 250 so'z (14pt, 1.5 oraliq)
-    return max(300, int(pages) * 250)
+    content_pages = max(1, int(pages) - SERVICE_PAGES)
+    return max(400, content_pages * WORDS_PER_PAGE)
 
 
 def _pick_model(order: dict) -> str:
@@ -49,84 +59,250 @@ def _pick_model(order: dict) -> str:
     return config.MODEL_SIMPLE
 
 
-def _gemini_json(model_name: str, prompt: str) -> dict:
-    """Geminidan JSON javob oladi, qavslardan tozalaydi."""
+def _call(model_name: str, prompt: str, json_mode: bool) -> str:
+    """Geminiga so'rov; vaqtinchalik xatoda (limit, 503) kutib qayta urinadi."""
     if _client is None:
         raise RuntimeError("GEMINI_API_KEY o'rnatilmagan")
-    resp = _client.models.generate_content(
-        model=model_name,
-        contents=prompt,
-        config=genai_types.GenerateContentConfig(
-            response_mime_type="application/json",
-        ),
+    cfg = genai_types.GenerateContentConfig(
+        response_mime_type="application/json" if json_mode else "text/plain",
+        max_output_tokens=8192,
+        temperature=0.8,
     )
-    text = (resp.text or "").strip()
+    last = None
+    for wait in (0, 5, 15, 30):
+        if wait:
+            time.sleep(wait)
+        try:
+            resp = _client.models.generate_content(model=model_name, contents=prompt, config=cfg)
+            text = (resp.text or "").strip()
+            if text:
+                return text
+            last = RuntimeError("bo'sh javob")
+        except Exception as e:
+            last = e
+            msg = str(e)
+            # Qayta urinishga arzimaydigan xatolar
+            if any(k in msg for k in ("API key", "PERMISSION", "INVALID_ARGUMENT", "NOT_FOUND")):
+                break
+    raise last
+
+
+def _gemini_json(model_name: str, prompt: str) -> dict:
+    """Geminidan JSON javob oladi, qavslardan tozalaydi."""
+    text = _call(model_name, prompt, json_mode=True)
     # ```json ... ``` bo'lsa tozalash
     text = re.sub(r"^```(json)?", "", text).strip()
     text = re.sub(r"```$", "", text).strip()
     return json.loads(text)
 
 
-# ---------- MATNLI ISH (Word) ----------
+# ---------- MATNLI ISH (Word) — ikki bosqichli ----------
+#
+# 1) Reja (outline): bet soniga qarab yetarlicha bo'lim/kichik bo'lim.
+# 2) Har bir bo'lim alohida yoziladi (parallel), qisqa chiqsa — to'ldiriladi.
+# Shu tufayli 50 betlik buyurtma rostdan ~50 bet bo'ladi.
 
-def generate_document(order: dict) -> dict:
-    lang = LANG_NAME.get(order.get("language", "uz"), "o'zbek tilida")
-    words = _words_for_pages(order.get("pages", 10))
-    type_label = {
-        "referat": "referat", "mustaqil": "mustaqil ish",
-        "kurs": "kurs ishi", "esse": "esse",
-    }.get(order.get("type"), "referat")
+TYPE_LABEL = {"referat": "referat", "mustaqil": "mustaqil ish",
+              "kurs": "kurs ishi", "esse": "esse"}
+
+ROMAN = ["I", "II", "III", "IV", "V", "VI"]
+
+
+def _wc(text: str) -> int:
+    return len(re.findall(r"\S+", text or ""))
+
+
+def _clean_body(text: str, heading: str) -> str:
+    """Markdown belgilarini va AI qaytarib yozgan sarlavhani olib tashlaydi."""
+    t = (text or "").replace("\r", "")
+    t = re.sub(r"^\s*#+\s*", "", t, flags=re.M)          # ### sarlavha
+    t = t.replace("**", "").replace("__", "")
+    t = re.sub(r"^\s*[-*•]\s+", "", t, flags=re.M)        # ro'yxat belgilari
+    lines = [ln.strip() for ln in t.split("\n")]
+    # Birinchi qator sarlavhaning o'zi bo'lsa — tashlaymiz
+    if lines and heading and lines[0].strip(" .:").lower() == heading.strip(" .:").lower():
+        lines = lines[1:]
+    paras, cur = [], []
+    for ln in lines:
+        if ln:
+            cur.append(ln)
+        elif cur:
+            paras.append(" ".join(cur)); cur = []
+    if cur:
+        paras.append(" ".join(cur))
+    return "\n".join(p for p in paras if p)
+
+
+def _outline(order: dict, lang: str, type_label: str, n_body: int, chapters: bool) -> dict:
     extra = (order.get("extra") or "").strip()
     extra_line = f"Qo'shimcha talab: {extra}\n" if extra else ""
-
-    prompt = f"""Sen tajribali o'qituvchi va ilmiy matn mualliflisan.
-Quyidagi mavzuda to'liq "{type_label}" yoz. Hammasini {lang} yoz.
+    if chapters:
+        n_ch = 2 if n_body <= 6 else 3
+        struct = (f"Asosiy qism {n_ch} ta BOBdan iborat bo'lsin, jami {n_body} ta kichik bo'lim "
+                  f"(masalan 1.1, 1.2, 2.1 ...). BOB nomi: \"I BOB. ...\" ko'rinishida.")
+    else:
+        struct = (f"Asosiy qism {n_body} ta bo'limdan iborat bo'lsin (raqamlangan: 1., 2., ...). "
+                  f"Boblar kerak emas: \"chapters\" ichida bitta element, uning title qiymati \"\" (bo'sh).")
+    prompt = f"""Sen tajribali ilmiy rahbar va akademik matn muallifisan.
+Quyidagi mavzuda "{type_label}" uchun BATAFSIL REJA tuz. Hammasini {lang} yoz.
 
 Fan: {order.get('subject','')}
 Mavzu: {order.get('topic','')}
-Hajm: taxminan {words} so'z ({order.get('pages',10)} bet).
 {extra_line}
-Talablar:
-- Matn ilmiy, mazmunli, mavzuga to'liq mos bo'lsin.
-- Kamida 3-5 ta bo'lim (kirish, asosiy bo'limlar, xulosa).
-- Har bo'lim bir necha xatboshidan iborat, "suv" (bo'sh gaplar) bo'lmasin.
-- Har bo'lim uchun rasm qidiruv so'zini INGLIZ tilida ber (image_query).
-- "labels" obyektida titul varaq so'zlarini AYNAN {lang} ber (o'zbekcha emas!):
-  type = ishning turi nomi (bu "{type_label}" so'zini {lang} tarjimasi) KATTA HARFLARDA;
-  subject = "Fan" so'zi; topic = "Mavzu" so'zi; author = "Bajardi" so'zi;
-  plan = "Reja" so'zi KATTA; references = "Foydalanilgan adabiyotlar" iborasi KATTA.
-- Faqat quyidagi JSON formatda javob ber, boshqa hech narsa yozma:
-
+Tuzilma: Kirish, asosiy qism, Xulosa.
+{struct}
+- Har bir kichik bo'lim uchun "brief": unda nimalar yoritilishi (2-3 gap, aniq faktlar, misollar, tushunchalar).
+  Bo'limlar bir-birini takrorlamasin, mantiqiy ketma-ketlikda bo'lsin.
+- Har bir kichik bo'lim uchun rasm qidiruv so'zi INGLIZ tilida (image_query).
+- "references": 8-12 ta haqiqiy, mavzuga mos manba (kitob, darslik, maqola, rasmiy sayt),
+  muallif, nomi, nashriyot/shahar, yil. To'qib chiqarilgan manba yozma.
+- "labels" — titul varaq so'zlari AYNAN {lang}: type = "{type_label}" so'zining tarjimasi KATTA HARFLARDA;
+  subject = "Fan"; topic = "Mavzu"; author = "Bajardi"; plan = "Reja" (KATTA);
+  references = "Foydalanilgan adabiyotlar" (KATTA); intro = "Kirish"; conclusion = "Xulosa".
+Faqat JSON qaytar:
 {{
   "title": "mavzu nomi",
-  "labels": {{"type":"ISH TURI","subject":"Fan","topic":"Mavzu","author":"Bajardi","plan":"REJA","references":"FOYDALANILGAN ADABIYOTLAR"}},
-  "plan": ["Kirish", "bo'lim 1 nomi", "bo'lim 2 nomi", "Xulosa"],
-  "sections": [
-    {{"heading": "Kirish", "body": "matn (xatboshilar \\n bilan ajratilgan)", "image_query": "english keyword"}},
-    {{"heading": "bo'lim nomi", "body": "matn", "image_query": "english keyword"}}
+  "labels": {{"type":"","subject":"","topic":"","author":"","plan":"","references":"","intro":"","conclusion":""}},
+  "intro_brief": "kirishda nimalar yoritiladi",
+  "chapters": [
+    {{"title": "I BOB. ...", "subsections": [
+        {{"heading": "1.1. ...", "brief": "...", "image_query": "english keywords"}}
+    ]}}
   ],
-  "references": ["manba 1", "manba 2", "manba 3"]
+  "conclusion_brief": "xulosada nimalar",
+  "references": ["..."]
 }}"""
-
-    model_name = _pick_model(order)
     try:
-        data = _gemini_json(model_name, prompt)
+        return _gemini_json(_pick_model(order), prompt)
     except Exception:
-        # Zaxira: oddiy modelda qayta urinish
-        data = _gemini_json(config.MODEL_SIMPLE, prompt)
+        return _gemini_json(config.MODEL_SIMPLE, prompt)
 
-    data.setdefault("title", order.get("topic", ""))
-    data.setdefault("labels", {})
-    data.setdefault("plan", [])
-    data.setdefault("sections", [])
-    data.setdefault("references", [])
-    # Rasm faqat foydalanuvchi belgilagan bo'lsa — o'rtadagi bo'limlarga (ko'pi bilan 3 ta)
+
+def _write_leaf(order, lang, type_label, plan_text, heading, brief, target, model) -> str:
+    base = f"""Sen akademik matn muallifisan. "{type_label}" yozyapsan. Hammasini {lang} yoz.
+Fan: {order.get('subject','')}
+Mavzu: {order.get('topic','')}
+
+Ishning to'liq rejasi (kontekst uchun):
+{plan_text}
+
+HOZIR faqat shu bo'limni yoz: "{heading}"
+Unda yoritiladi: {brief}
+
+Talablar:
+- Hajm: kamida {target} so'z. Bu juda muhim — qisqa yozma.
+- Ilmiy-ommabop uslub, aniq faktlar, tushunchalar, misollar, sabab-oqibat tahlili.
+- 120-180 so'zli xatboshilar, ular orasida bo'sh qator.
+- Sarlavhani yozma, markdown (#, **, -) ishlatma, ro'yxat qilma — faqat oddiy matn.
+- Boshqa bo'limlarning mavzusini takrorlama, "ushbu bo'limda..." kabi suv gaplar yozma.
+{('Qo`shimcha talab: ' + order.get('extra','')) if (order.get('extra') or '').strip() else ''}"""
+    text = _clean_body(_call(model, base, json_mode=False), heading)
+    # Qisqa chiqsa — 2 martagacha davom ettiramiz
+    for _ in range(2):
+        have = _wc(text)
+        if have >= int(target * 0.85):
+            break
+        need = target - have
+        tail = " ".join(text.split()[-120:])
+        more = f"""Quyidagi akademik matnni davom ettir ({lang}). Bo'lim: "{heading}" ({brief}).
+Yana kamida {need} so'z yoz: yangi faktlar, misollar, tahlil qo'sh, avvalgisini takrorlama.
+Sarlavha, markdown, ro'yxat ishlatma; 120-180 so'zli xatboshilar, orasida bo'sh qator.
+Matnning oxiri (shu joydan davom et): ...{tail}"""
+        try:
+            add = _clean_body(_call(model, more, json_mode=False), heading)
+        except Exception:
+            break
+        if _wc(add) < 30:
+            break
+        text = text + "\n" + add
+    return text
+
+
+def generate_document(order: dict) -> dict:
+    lang = LANG_NAME.get(order.get("language", "uz"), "o'zbek tilida")
+    type_label = TYPE_LABEL.get(order.get("type"), "referat")
+    pages = int(order.get("pages", 10))
+    total = _words_for_pages(pages)
+
+    n_leaves = max(4, math.ceil(total / LEAF_WORDS))
+    n_body = max(2, n_leaves - 2)
+    chapters = order.get("type") == "kurs" or n_body >= 6
+
+    ol = _outline(order, lang, type_label, n_body, chapters)
+    labels = ol.get("labels") or {}
+
+    def lab(k, d):
+        v = labels.get(k)
+        return v.strip() if isinstance(v, str) and v.strip() else d
+
+    # Rejadan barglar (leaves) ro'yxati
+    leaves = []
+    intro_h = lab("intro", "Kirish")
+    concl_h = lab("conclusion", "Xulosa")
+    leaves.append({"chapter": "", "heading": intro_h, "brief": ol.get("intro_brief", ""), "kind": "intro"})
+    for ci, ch in enumerate(ol.get("chapters") or []):
+        ch_title = (ch.get("title") or "").strip() if chapters else ""
+        for ss in ch.get("subsections") or []:
+            leaves.append({"chapter": ch_title, "heading": (ss.get("heading") or "").strip(),
+                           "brief": ss.get("brief", ""), "image_query": ss.get("image_query", ""),
+                           "kind": "body"})
+    leaves.append({"chapter": "", "heading": concl_h, "brief": ol.get("conclusion_brief", ""), "kind": "concl"})
+    body_n = sum(1 for l in leaves if l["kind"] == "body") or 1
+
+    # So'z taqsimoti: kirish/xulosa ~7%, qolgani asosiy bo'limlarga teng
+    edge = max(250, int(total * 0.07))
+    per_body = max(300, int((total - 2 * edge) / body_n))
+    for l in leaves:
+        l["target"] = edge if l["kind"] != "body" else per_body
+
+    # Reja matni (kontekst va "REJA" sahifasi uchun)
+    plan, plan_lines, last_ch = [], [], None
+    for l in leaves:
+        if l["chapter"] and l["chapter"] != last_ch:
+            plan.append(l["chapter"]); plan_lines.append(l["chapter"]); last_ch = l["chapter"]
+        indent = l["kind"] == "body" and bool(l["chapter"])
+        plan.append(("\t" if indent else "") + l["heading"])
+        plan_lines.append(("   " if indent else "") + l["heading"])
+    plan.append(lab("references", "Foydalanilgan adabiyotlar").capitalize())
+    plan_text = "\n".join(plan_lines)
+
+    model = _pick_model(order)
+
+    def work(l):
+        try:
+            return _write_leaf(order, lang, type_label, plan_text,
+                               l["heading"], l["brief"], l["target"], model)
+        except Exception as e:
+            print("LEAF ERROR:", l["heading"], e)
+            try:
+                return _write_leaf(order, lang, type_label, plan_text,
+                                   l["heading"], l["brief"], l["target"], config.MODEL_SIMPLE)
+            except Exception as e2:
+                print("LEAF ERROR 2:", e2)
+                return ""
+
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        bodies = list(ex.map(work, leaves))
+
+    if sum(1 for b in bodies if b) < max(2, len(leaves) // 2):
+        raise RuntimeError("Matn yaratilmadi (AI javob bermadi)")
+
+    sections = []
+    for l, body in zip(leaves, bodies):
+        sections.append({"chapter": l["chapter"], "heading": l["heading"], "body": body,
+                         "kind": l["kind"], "image_query": l.get("image_query", "")})
+
+    data = {"title": ol.get("title") or order.get("topic", ""), "labels": labels,
+            "plan": plan, "sections": sections, "references": ol.get("references") or []}
+    print(f"DOC: {pages} bet so'raldi, ~{sum(_wc(s['body']) for s in sections)} so'z yozildi "
+          f"(maqsad {total}), {len(sections)} bo'lim")
+
+    # Rasm faqat foydalanuvchi belgilagan bo'lsa — asosiy bo'limlarga (ko'pi bilan 3 ta)
     if bool(order.get("images")):
-        secs = data["sections"]
-        middle = secs[1:-1] if len(secs) > 2 else secs
-        for sec in middle[:3]:
-            q = sec.get("image_query") or data.get("title")
-            sec["image_path"] = fetch_image(q)
+        body_secs = [s for s in sections if s["kind"] == "body"]
+        step = max(1, len(body_secs) // 3)
+        for sec in body_secs[::step][:3]:
+            sec["image_path"] = fetch_image(sec.get("image_query") or data["title"])
     return data
 
 

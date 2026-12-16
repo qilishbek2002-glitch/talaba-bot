@@ -235,7 +235,8 @@ async function submitOrder(){
     if(j.ok){
       updateBalance(j.balance);
       if(j.free_used){ ME.free_pages = 0; renderFree(); }
-      toast("✅ Qabul qilindi! 2–4 daqiqada tayyor bo'ladi — Fayllar bo'limida va botда paydo bo'ladi.");
+      const mins = pages > 25 ? "5–8" : (pages > 12 ? "3–5" : "2–4");
+      toast(`✅ Qabul qilindi! ${mins} daqiqada tayyor bo'ladi — Fayllar bo'limida va botda paydo bo'ladi.`);
       go("files");
       startPolling();
     }else if(j.error==="balance"){
@@ -286,7 +287,7 @@ function startPolling(){
     await loadFiles();
     const me = await getMe();
     if(me) updateBalance(me.balance);
-    if(n>=12){ clearInterval(POLL); POLL=null; }  // ~3 daqiqa
+    if(n>=40){ clearInterval(POLL); POLL=null; }  // ~10 daqiqa
   }, 15000);
 }
 

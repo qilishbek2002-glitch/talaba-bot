@@ -57,6 +57,60 @@ def _set_cell_font(paragraph, text, size=14, bold=False, align=None,
     return run
 
 
+def _style_headings(doc):
+    """Word'ning Heading 1/2 uslublarini akademik ko'rinishga keltiradi (qora, TNR)."""
+    for name, size, center in (("Heading 1", 15, True), ("Heading 2", 14, False)):
+        st = doc.styles[name]
+        st.font.name = "Times New Roman"
+        st.font.size = Pt(size)
+        st.font.bold = True
+        st.font.italic = False
+        st.font.color.rgb = RGBColor(0, 0, 0)
+        rpr = st.element.get_or_add_rPr()
+        rf = rpr.find(qn("w:rFonts"))
+        if rf is None:
+            rf = rpr.makeelement(qn("w:rFonts"), {})
+            rpr.append(rf)
+        for a in ("w:ascii", "w:hAnsi", "w:eastAsia", "w:cs"):
+            rf.set(qn(a), "Times New Roman")
+        pf = st.paragraph_format
+        pf.space_before = Pt(12 if center else 10)
+        pf.space_after = Pt(8)
+        pf.keep_with_next = True
+        if center:
+            pf.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+
+def _heading(doc, text, level):
+    h = doc.add_heading("", level=level)
+    run = h.add_run(text)
+    run.font.name = "Times New Roman"
+    run.font.color.rgb = RGBColor(0, 0, 0)
+    return h
+
+
+def _add_page_number(section):
+    """Pastki kolontitulga sahifa raqami (titul varaqda ko'rinmaydi)."""
+    from docx.oxml import OxmlElement
+    section.different_first_page_header_footer = True
+    p = section.footer.paragraphs[0]
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run = p.add_run()
+    for tag, extra in (("w:fldChar", {"w:fldCharType": "begin"}),
+                       ("w:instrText", None),
+                       ("w:fldChar", {"w:fldCharType": "end"})):
+        el = OxmlElement(tag)
+        if extra:
+            for k, v in extra.items():
+                el.set(qn(k), v)
+        else:
+            el.set(qn("xml:space"), "preserve")
+            el.text = "PAGE"
+        run._r.append(el)
+    run.font.name = "Times New Roman"
+    run.font.size = Pt(12)
+
+
 def build_docx(order: dict, content: dict, out_path: str,
                org_name: str = "", card_owner: str = "") -> str:
     """
@@ -76,6 +130,8 @@ def build_docx(order: dict, content: dict, out_path: str,
     sec.bottom_margin = Cm(2)
     sec.left_margin = Cm(3)
     sec.right_margin = Cm(1.5)
+    _style_headings(doc)
+    _add_page_number(sec)
 
     # ---- TITUL VARAQ ----
     # Tilga oid so'zlar: Gemini "labels" bergan bo'lsa shundan, bo'lmasa o'zbekcha zaxira
@@ -136,20 +192,43 @@ def build_docx(order: dict, content: dict, out_path: str,
                        align=WD_ALIGN_PARAGRAPH.CENTER)
         doc.add_paragraph()
         for item in plan:
+            item = str(item)
+            sub = item.startswith("\t") or item.startswith("   ")
+            txt = item.strip()
+            is_ch = (not sub) and ("BOB" in txt.upper()[:12] or "ГЛАВА" in txt.upper()[:8]
+                                  or "CHAPTER" in txt.upper()[:8])
             pp = doc.add_paragraph()
-            _set_cell_font(pp, item, size=14)
-            pp.paragraph_format.space_after = Pt(6)
+            _set_cell_font(pp, txt, size=14, bold=is_ch)
+            pf = pp.paragraph_format
+            pf.space_after = Pt(4)
+            pf.line_spacing = 1.3
+            if sub:
+                pf.left_indent = Cm(1)
         doc.add_page_break()
 
     # ---- BO'LIMLAR ----
+    last_chapter = None
+    first_block = True
     for section in content.get("sections", []):
         heading = section.get("heading", "")
         body = section.get("body", "")
-        if heading:
-            hp = doc.add_paragraph()
-            _set_cell_font(hp, heading, size=15, bold=True)
-            hp.paragraph_format.space_before = Pt(12)
-            hp.paragraph_format.space_after = Pt(6)
+        kind = section.get("kind", "body")
+        chapter = (section.get("chapter") or "").strip()
+        if chapter and chapter != last_chapter:
+            if not first_block:
+                doc.add_page_break()
+            _heading(doc, chapter.upper() if len(chapter) < 120 else chapter, 1)
+            last_chapter = chapter
+            first_block = False
+        if kind in ("intro", "concl"):
+            if not first_block:
+                doc.add_page_break()
+            if heading:
+                _heading(doc, heading.upper(), 1)
+            first_block = False
+        elif heading:
+            _heading(doc, heading, 2 if chapter else 1)
+            first_block = False
         for para in str(body).split("\n"):
             para = para.strip()
             if not para:

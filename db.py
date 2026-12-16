@@ -131,6 +131,15 @@ def init():
     for s in stmts:
         _run(s)
 
+    # Birinchi bepul ish belgisi (users jadvaliga)
+    if USE_PG:
+        _run("ALTER TABLE users ADD COLUMN IF NOT EXISTS free_used INTEGER DEFAULT 0")
+    else:
+        try:
+            _run("ALTER TABLE users ADD COLUMN free_used INTEGER DEFAULT 0")
+        except Exception:
+            pass
+
     # Fayl saqlash uchun ustunlar (orders jadvaliga) — fayllar bazada turadi
     blob_type = "BYTEA" if USE_PG else "BLOB"
     if USE_PG:
@@ -143,6 +152,23 @@ def init():
             except Exception:
                 pass  # ustun allaqachon bor
     print("DB tayyor:", "Postgres (doimiy)" if USE_PG else "SQLite (vaqtinchalik)")
+
+
+def free_available(user_id: int) -> bool:
+    u = get_user(user_id)
+    return bool(u) and not int(u.get("free_used") or 0)
+
+
+def claim_free(user_id: int) -> bool:
+    """Bepul imkoniyatni ATOMIK band qiladi. Muvaffaqiyatli bo'lsa True."""
+    n = _run("UPDATE users SET free_used = 1 WHERE user_id=? "
+             "AND (free_used IS NULL OR free_used = 0)", (user_id,), fetch="rowcount")
+    return bool(n and n > 0)
+
+
+def reset_free(user_id: int):
+    """Xatolik bo'lsa bepul imkoniyatni qaytaradi."""
+    _run("UPDATE users SET free_used = 0 WHERE user_id=?", (user_id,))
 
 
 def save_order_file(order_id: int, fname: str, mime: str, blob: bytes):

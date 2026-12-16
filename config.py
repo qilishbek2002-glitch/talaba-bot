@@ -30,6 +30,9 @@ PRICE_PER_PAGE = int(os.environ.get("PRICE_PER_PAGE", "500"))  # har bet 500 so'
 MIN_PAGES = 5
 MAX_PAGES = 60
 
+# Birinchi ish bepul: shuncha betgacha (0 = o'chirilgan)
+FREE_FIRST_PAGES = int(os.environ.get("FREE_FIRST_PAGES", "10"))
+
 # Referal: do'st taklif qilganga qancha bonus
 REFERRAL_BONUS = int(os.environ.get("REFERRAL_BONUS", "1000"))
 

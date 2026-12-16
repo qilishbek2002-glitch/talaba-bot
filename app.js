@@ -95,6 +95,7 @@ function enterApp(me){
   renderTypes();
   renderLangs();
   renderAmounts();
+  renderFree();
   go("home");
 }
 
@@ -181,10 +182,30 @@ function bumpPages(d){
   inp.value = v;
   calcPrice();
 }
+function priceFor(pages){
+  const free = ME.free_pages || 0;
+  return Math.max(0, pages - free) * ME.price_per_page;
+}
 function calcPrice(){
   let v = parseInt($("fPages").value,10) || 0;
   v = Math.max(ME.min_pages, Math.min(ME.max_pages, v));
-  $("priceOut").textContent = fmt(v * ME.price_per_page) + " so'm";
+  const full = v * ME.price_per_page;
+  const p = priceFor(v);
+  const out = $("priceOut");
+  if(ME.free_pages && p === 0){
+    out.innerHTML = `<s>${fmt(full)} so'm</s> <span class="free-tag">🎁 BEPUL</span>`;
+  }else if(ME.free_pages){
+    out.innerHTML = `<s>${fmt(full)}</s> ${fmt(p)} so'm <span class="free-tag">−${ME.free_pages} bet bepul</span>`;
+  }else{
+    out.textContent = fmt(p) + " so'm";
+  }
+}
+function renderFree(){
+  const b = $("freeBanner");
+  if(ME.free_pages){
+    $("freeText").textContent = `${ME.free_pages} betgacha — hech narsa to'lamaysiz.`;
+    b.classList.remove("hidden");
+  }else b.classList.add("hidden");
 }
 
 async function submitOrder(){
@@ -192,8 +213,8 @@ async function submitOrder(){
   if(!topic){ toast("Mavzu kiriting."); return; }
   let pages = parseInt($("fPages").value,10) || 0;
   pages = Math.max(ME.min_pages, Math.min(ME.max_pages, pages));
-  const price = pages * ME.price_per_page;
-  if(ME.balance < price){
+  const price = priceFor(pages);
+  if(price > 0 && ME.balance < price){
     toast("Balans yetarli emas. To'ldiring.");
     go("balance"); return;
   }
@@ -213,6 +234,7 @@ async function submitOrder(){
     const j = await r.json().catch(()=>({}));
     if(j.ok){
       updateBalance(j.balance);
+      if(j.free_used){ ME.free_pages = 0; renderFree(); }
       toast("✅ Qabul qilindi! 2–4 daqiqada tayyor bo'ladi — Fayllar bo'limida va botда paydo bo'ladi.");
       go("files");
       startPolling();

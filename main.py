@@ -198,8 +198,11 @@ async def cmd_start(msg: Message, command: CommandObject):
     bal = db.get_balance(uid)
 
     # Asosiy xabar — eski Mini App tugmasini olib tashlaymiz
+    gift = ""
+    if config.FREE_FIRST_PAGES > 0 and db.free_available(uid):
+        gift = f"\n🎁 Birinchi ishingiz {config.FREE_FIRST_PAGES} betgacha *BEPUL*!"
     await msg.answer(
-        texts.t(lang, "start") + f"\n\n💰 Balansingiz: {bal} so'm",
+        texts.t(lang, "start") + f"\n\n💰 Balansingiz: {bal} so'm" + gift,
         reply_markup=ReplyKeyboardRemove(),
     )
 
@@ -373,7 +376,8 @@ async def on_pay_decision(cb: CallbackQuery):
 
 # ---------------- BUYURTMANI TAYYORLASH (fon rejimida) ----------------
 
-async def process_order(user_id: int, order: dict, price: int, lang: str, order_id: int):
+async def process_order(user_id: int, order: dict, price: int, lang: str, order_id: int,
+                        used_free: bool = False):
     loop = asyncio.get_running_loop()
     try:
         await bot.send_message(user_id, texts.t(lang, "order_received"))
@@ -420,7 +424,10 @@ async def process_order(user_id: int, order: dict, price: int, lang: str, order_
             user_id, f"💰 Yangi balansingiz: {bal_now} so'm",
             reply_markup=open_app_kb(bal_now, lang))
     except Exception as e:
-        db.add_balance(user_id, price)  # pulni qaytarish
+        if price > 0:
+            db.add_balance(user_id, price)  # pulni qaytarish
+        if used_free:
+            db.reset_free(user_id)          # bepul imkoniyatni qaytarish
         db.set_order_status(order_id, "error")
         bal_now = db.get_balance(user_id)
         try:
@@ -446,6 +453,7 @@ def _me_payload(u: dict) -> dict:
         "max_pages": config.MAX_PAGES,
         "card": config.CARD_NUMBER,
         "card_owner": config.CARD_OWNER,
+        "free_pages": config.FREE_FIRST_PAGES if db.free_available(u["user_id"]) else 0,
     }
 
 
@@ -541,15 +549,25 @@ async def api_order(request):
     if not order["topic"]:
         return web.json_response({"ok": False, "error": "topic"}, status=400)
 
-    price = pages * config.PRICE_PER_PAGE
+    # Birinchi ish bepul (FREE_FIRST_PAGES betgacha) — atomik band qilamiz
+    used_free = False
+    free_pages = 0
+    if config.FREE_FIRST_PAGES > 0 and db.free_available(uid) and db.claim_free(uid):
+        used_free = True
+        free_pages = config.FREE_FIRST_PAGES
+
+    price = max(0, pages - free_pages) * config.PRICE_PER_PAGE
     bal = db.get_balance(uid)
-    if bal < price or not db.deduct_balance(uid, price):
+    if price > 0 and (bal < price or not db.deduct_balance(uid, price)):
+        if used_free:
+            db.reset_free(uid)
         return web.json_response(
             {"ok": False, "error": "balance", "price": price, "balance": bal}, status=402)
 
     order_id = db.create_order(uid, order, price)
-    asyncio.create_task(process_order(uid, order, price, lang, order_id))
+    asyncio.create_task(process_order(uid, order, price, lang, order_id, used_free))
     return web.json_response({"ok": True, "order_id": order_id, "price": price,
+                              "free_used": used_free,
                               "balance": db.get_balance(uid)})
 
 

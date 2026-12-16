@@ -308,47 +308,110 @@ def generate_document(order: dict) -> dict:
 
 # ---------- SLAYD (PowerPoint) ----------
 
+PALETTE_NAMES = ["midnight", "forest", "ocean", "terracotta", "berry", "teal", "cherry", "graphite"]
+LAYOUTS = ["cards", "image_text", "steps", "statement"]
+
+
+def _fix_layouts(slides, want_images):
+    """Layoutlarni tartibga soladi: rasmsiz bo'lsa image_text yo'q, ketma-ket takrorlanmaydi,
+    'statement' kamdan-kam."""
+    pool = ["cards", "steps", "image_text"] if want_images else ["cards", "steps"]
+    prev, since_stmt = None, 99
+    for i, sl in enumerate(slides):
+        lay = sl.get("layout") if sl.get("layout") in LAYOUTS else "cards"
+        if lay == "image_text" and not want_images:
+            lay = "cards"
+        if lay == "statement" and (since_stmt < 4 or not (sl.get("statement") or "").strip()):
+            lay = "cards"
+        if lay == prev:
+            lay = next((p for p in pool if p != prev), "cards")
+        if lay == "steps" and len(sl.get("points") or []) < 3:
+            lay = "cards"
+        since_stmt = 0 if lay == "statement" else since_stmt + 1
+        sl["layout"] = lay
+        prev = lay
+    return slides
+
+
 def generate_slides(order: dict) -> dict:
     lang = LANG_NAME.get(order.get("language", "uz"), "o'zbek tilida")
-    n = max(5, min(int(order.get("pages", 10)), 25))  # slaydlar soni
+    n = max(5, min(int(order.get("pages", 10)), 25))  # jami slaydlar soni
+    agenda = n >= 7
+    m = max(1, n - 3 - (1 if agenda else 0))          # kontent slaydlar
+    want_images = bool(order.get("images"))
     extra = (order.get("extra") or "").strip()
     extra_line = f"Qo'shimcha talab: {extra}\n" if extra else ""
 
-    prompt = f"""Sen taqdimot (slayd) mutaxassisisan.
-Quyidagi mavzu bo'yicha {n} ta slaydli taqdimot tayyorla. Hammasini {lang} yoz.
+    prompt = f"""Sen kuchli taqdimot dizayneri va mavzu bo'yicha mutaxassissan.
+Quyidagi mavzuda talabalar uchun professional taqdimot mazmunini tayyorla. Hammasini {lang} yoz.
 
 Fan: {order.get('subject','')}
 Mavzu: {order.get('topic','')}
 {extra_line}
-Talablar:
-- Har slaydda qisqa sarlavha va 3-5 ta qisqa punkt (gap emas, tezis).
-- Birinchi slayd — kirish, oxirgisi — xulosa.
-- Har slayd uchun rasm qidiruv so'zini INGLIZ tilida ber (image_query).
-- Faqat quyidagi JSON formatda javob ber:
+Kerak: aynan {m} ta KONTENT slayd (titul, reja, xulosa, rahmat slaydlarini men o'zim qo'shaman).
+Har bir kontent slayd — bitta aniq fikr. Slaydlar mantiqiy ketma-ketlikda, takrorlanmasin.
 
+Har slayd uchun "layout" tanla:
+- "cards": 3 ta (yoki 2-4) teng muhim jihat/tur/sabab
+- "steps": 3-4 bosqichli jarayon, tarix yoki ketma-ketlik (yillar, qadamlar)
+- "image_text": rasm bilan yaxshi tushuntiriladigan mavzu (3 ta punkt)
+- "statement": bitta kuchli asosiy fikr yoki muhim fakt (butun taqdimotda ko'pi bilan 1-2 ta)
+Layoutlarni almashtirib ishlat, ketma-ket bir xil bo'lmasin.
+
+Matn qoidalari (juda muhim — slaydga sig'ishi kerak):
+- "title": 3-7 so'z, oxirida nuqta yo'q.
+- "kicker": 1-2 so'zli bo'lim yorlig'i (masalan "Tarix", "Asosiy tushuncha").
+- "points": har birida "title" (1-4 so'z) va "text" (10-20 so'z, aniq fakt yoki tushuntirish).
+- "statement": 12-25 so'z (faqat statement layoutda), points'da 1 ta qo'shimcha izoh.
+- "image_query": INGLIZ tilida 2-4 so'z, aniq vizual narsa (masalan "solar panels field").
+- Aniq raqamlar, yillar, misollar keltir; umumiy "suv" gaplar yozma.
+
+Shuningdek:
+- "subtitle": titul uchun 4-9 so'zli izoh.
+- "agenda": {m} ta qisqa (2-5 so'z) reja bandi — kontent slaydlar tartibida.
+- "conclusion": 3 ta xulosa, har biri 10-18 so'z.
+- "palette": mavzu kayfiyatiga mos bittasi: {", ".join(PALETTE_NAMES)}
+  (tabiat/ekologiya/qishloq — forest; dengiz/suv/texnologiya — ocean yoki teal; tarix/madaniyat — terracotta;
+   tibbiyot/biologiya — teal; adabiyot/san'at — berry; huquq/iqtisod/siyosat — midnight yoki graphite).
+- "labels" AYNAN {lang}: agenda="Reja", conclusion="Xulosa", thanks="E'tiboringiz uchun rahmat!", author="Tayyorladi".
+- "title_image_query": titul uchun INGLIZ tilida 2-4 so'z.
+
+Faqat JSON:
 {{
-  "title": "mavzu nomi",
+  "title": "...", "subtitle": "...", "palette": "...", "title_image_query": "...",
+  "labels": {{"agenda": "", "conclusion": "", "thanks": "", "author": ""}},
+  "agenda": ["..."],
   "slides": [
-    {{"title": "slayd sarlavhasi", "bullets": ["punkt1","punkt2","punkt3"], "image_query": "english keyword"}}
-  ]
+    {{"kicker": "...", "title": "...", "layout": "cards",
+      "points": [{{"title": "...", "text": "..."}}], "statement": "", "image_query": "..."}}
+  ],
+  "conclusion": ["..."]
 }}"""
 
-    model_name = _pick_model(order)
     try:
-        data = _gemini_json(model_name, prompt)
+        data = _gemini_json(_pick_model(order), prompt)
     except Exception:
         data = _gemini_json(config.MODEL_SIMPLE, prompt)
 
     data.setdefault("title", order.get("topic", ""))
-    data.setdefault("slides", [])
-    # Rasm faqat foydalanuvchi belgilagan bo'lsa (vaqtni tejash uchun ko'pi bilan 10 ta)
-    want_images = bool(order.get("images"))
-    for i, sl in enumerate(data["slides"]):
-        if want_images and i < 10:
-            q = sl.get("image_query") or data["title"]
-            sl["image_path"] = fetch_image(q)
-        else:
-            sl["image_path"] = None
+    slides = [sl for sl in (data.get("slides") or []) if isinstance(sl, dict)]
+    data["slides"] = _fix_layouts(slides, want_images)
+    if (data.get("palette") or "").lower() not in PALETTE_NAMES:
+        data["palette"] = PALETTE_NAMES[sum(map(ord, order.get("topic", "x"))) % len(PALETTE_NAMES)]
+
+    # Rasmlar (faqat belgilangan bo'lsa): titul + image_text slaydlar, ko'pi bilan 8 ta
+    data["title_image"] = None
+    for sl in data["slides"]:
+        sl["image_path"] = None
+    if want_images:
+        data["title_image"] = fetch_image(data.get("title_image_query") or data["title"])
+        budget = 7
+        for sl in data["slides"]:
+            if sl["layout"] == "image_text" and budget > 0:
+                sl["image_path"] = fetch_image(sl.get("image_query") or data["title"])
+                budget -= 1
+                if not sl["image_path"]:
+                    sl["layout"] = "cards"
     return data
 
 
@@ -369,31 +432,43 @@ def fetch_image(query: str) -> str | None:
     ua = {"User-Agent": "TalabaBot/1.0 (student document helper)"}
     try:
         url = "https://api.openverse.org/v1/images/?" + urllib.parse.urlencode({
-            "q": query, "page_size": 6, "license_type": "all", "mature": "false",
+            "q": query, "page_size": 8, "license_type": "all", "mature": "false",
+            "aspect_ratio": "wide",
         })
         with httpx.Client(timeout=12, follow_redirects=True) as client:
             r = client.get(url, headers=ua)
             r.raise_for_status()
             results = r.json().get("results", []) or []
+            fallback = None
             for item in results:
-                img_src = item.get("thumbnail") or item.get("url")
-                if not img_src:
-                    continue
-                try:
-                    ir = client.get(img_src, headers=ua)
-                    ir.raise_for_status()
-                    fd, path = tempfile.mkstemp(suffix=".jpg")
-                    os.close(fd)
-                    if Image is not None:
+                # Avval asl (katta) rasm, bo'lmasa eskiz
+                for img_src in (item.get("url"), item.get("thumbnail")):
+                    if not img_src:
+                        continue
+                    try:
+                        ir = client.get(img_src, headers=ua)
+                        ir.raise_for_status()
+                        if len(ir.content) > 15_000_000:
+                            continue
+                        fd, path = tempfile.mkstemp(suffix=".jpg")
+                        os.close(fd)
+                        if Image is None:
+                            with open(path, "wb") as f:
+                                f.write(ir.content)
+                            return path
                         im = Image.open(BytesIO(ir.content)).convert("RGB")
-                        im.thumbnail((1280, 1280))
-                        im.save(path, "JPEG", quality=85)
-                    else:
-                        with open(path, "wb") as f:
-                            f.write(ir.content)
-                    return path
-                except Exception:
-                    continue
+                        w = im.size[0]
+                        im.thumbnail((1800, 1800))
+                        im.save(path, "JPEG", quality=88)
+                        if w >= 900:
+                            return path          # yetarlicha katta — tayyor
+                        if fallback is None:
+                            fallback = path      # kichik, lekin zaxira sifatida
+                        break
+                    except Exception:
+                        continue
+            if fallback:
+                return fallback
     except Exception:
         return None
     return None

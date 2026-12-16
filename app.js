@@ -169,7 +169,7 @@ function openType(t){
   $("fSubject").value = "";
   $("fName").value = "";
   $("fExtra").value = "";
-  $("fImages").checked = false;
+  $("fImages").checked = (t.id === "slayd");
   $("fPages").value = Math.max(ME.min_pages, 10);
   calcPrice();
   go("form");

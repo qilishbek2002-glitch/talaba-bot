@@ -20,6 +20,9 @@ import tempfile
 import time
 import urllib.parse
 
+# Bot username (Login Widget uchun) — ishga tushganda to'ldiriladi
+BOT_USERNAME = ""
+
 from aiohttp import web
 
 from aiogram import Bot, Dispatcher, F
@@ -91,6 +94,67 @@ def validate_init_data(init_data: str):
         return {}
 
 
+# ---------------- TELEGRAM LOGIN WIDGET (brauzer uchun) ----------------
+
+def validate_login_widget(d: dict):
+    """telegram.org Login Widget ma'lumotini tekshiradi (initData'dan boshqa algoritm)."""
+    if not config.BOT_TOKEN or not isinstance(d, dict):
+        return None
+    recv = d.get("hash")
+    if not recv:
+        return None
+    pairs = [f"{k}={d[k]}" for k in sorted(d) if k != "hash" and d[k] is not None]
+    data_check = "\n".join(pairs)
+    secret = hashlib.sha256(config.BOT_TOKEN.strip().encode()).digest()
+    calc = hmac.new(secret, data_check.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(calc, str(recv)):
+        return None
+    try:
+        return {
+            "id": int(d["id"]),
+            "username": d.get("username", "") or "",
+            "first_name": d.get("first_name", "") or "",
+            "last_name": d.get("last_name", "") or "",
+        }
+    except Exception:
+        return None
+
+
+# ---------------- SESSIYA (imzolangan cookie) ----------------
+
+SESSION_DAYS = 30
+
+
+def make_session(uid: int) -> str:
+    exp = int(time.time()) + SESSION_DAYS * 24 * 3600
+    payload = f"{uid}.{exp}"
+    sig = hmac.new(config.SESSION_SECRET.encode(), payload.encode(),
+                   hashlib.sha256).hexdigest()[:32]
+    return f"{payload}.{sig}"
+
+
+def read_session(request):
+    tok = request.cookies.get("sid", "")
+    try:
+        uid_s, exp_s, sig = tok.split(".")
+        payload = f"{uid_s}.{exp_s}"
+        good = hmac.new(config.SESSION_SECRET.encode(), payload.encode(),
+                        hashlib.sha256).hexdigest()[:32]
+        if not hmac.compare_digest(sig, good):
+            return None
+        if int(exp_s) < int(time.time()):
+            return None
+        return int(uid_s)
+    except Exception:
+        return None
+
+
+def _set_session_cookie(resp, uid: int):
+    # SameSite=None + Secure: brauzerда ham, Telegram ichidagi oynada ham ishlaydi
+    resp.set_cookie("sid", make_session(uid), max_age=SESSION_DAYS * 24 * 3600,
+                    httponly=True, secure=True, samesite="None", path="/")
+
+
 # ---------------- BOT HANDLERLAR ----------------
 
 def open_app_kb(bal: int, lang: str) -> ReplyKeyboardMarkup:
@@ -143,6 +207,17 @@ async def cmd_start(msg: Message, command: CommandObject):
         texts.t(lang, "start") + f"\n\n💰 Balansingiz: {bal} so'm",
         reply_markup=kb,
     )
+
+    # Saytni brauzerда ochish havolasi (kompyuterda qulay) — oddiy matn
+    if config.WEBAPP_URL:
+        try:
+            await msg.answer(
+                f"🌐 Saytni brauzerda ham ochishingiz mumkin "
+                f"(kompyuterda qulay):\n{config.WEBAPP_URL}",
+                parse_mode=None,
+            )
+        except Exception:
+            pass
 
     # Referal havola - ALOHIDA, oddiy matn (link ichidagi _ Markdown'ni buzmasligi uchun)
     try:
@@ -326,6 +401,17 @@ async def process_order(user_id: int, order: dict, price: int, lang: str, order_
                              if c.isalnum() or c in " _-")[:40].strip() or "ish"
         fname = f"{safe_topic}{suffix}"
 
+        # Faylni bazaga saqlaymiz (saytdan yuklab olish / Fayllarim uchun)
+        mime = ("application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                if is_slide else
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        try:
+            with open(out_path, "rb") as f:
+                blob = f.read()
+            db.save_order_file(order_id, fname, mime, blob)
+        except Exception as se:
+            print("FILE SAVE ERROR:", se)
+
         await bot.send_message(user_id, texts.t(lang, "order_ready"))
         await bot.send_document(user_id, FSInputFile(out_path, filename=fname))
         db.set_order_status(order_id, "done")
@@ -352,100 +438,136 @@ async def process_order(user_id: int, order: dict, price: int, lang: str, order_
         print("ORDER ERROR:", e)
 
 
-# ---------------- API ENDPOINTLAR ----------------
+# ---------------- API ENDPOINTLAR (sessiya asosida) ----------------
 
-def _cors(resp: web.Response) -> web.Response:
-    resp.headers["Access-Control-Allow-Origin"] = "*"
-    resp.headers["Access-Control-Allow-Methods"] = "POST, OPTIONS"
-    resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
-    return resp
-
-
-async def api_options(request):
-    return _cors(web.Response())
-
-
-async def api_me(request):
-    data = await request.json()
-    user = validate_init_data(data.get("initData", ""))
-    if not user:
-        return _cors(web.json_response({"ok": False, "error": "auth"}, status=401))
-    uid = user["id"]
-    db.ensure_user(uid, user.get("username", ""),
-                   (user.get("first_name", "") + " " + user.get("last_name", "")).strip())
-    u = db.get_user(uid)
-    return _cors(web.json_response({
-        "ok": True,
-        "balance": u["balance"],
-        "lang": u["lang"],
+def _me_payload(u: dict) -> dict:
+    return {
+        "id": u["user_id"],
+        "name": u.get("full_name", "") or "",
+        "balance": int(u["balance"]),
+        "lang": u.get("lang", "uz"),
         "price_per_page": config.PRICE_PER_PAGE,
         "min_pages": config.MIN_PAGES,
         "max_pages": config.MAX_PAGES,
         "card": config.CARD_NUMBER,
         "card_owner": config.CARD_OWNER,
-    }))
+    }
+
+
+async def api_pubconfig(request):
+    """Login sahifasi uchun ochiq sozlamalar (maxfiy emas)."""
+    return web.json_response({
+        "bot_username": BOT_USERNAME or config.BOT_USERNAME or "",
+        "price_per_page": config.PRICE_PER_PAGE,
+        "min_pages": config.MIN_PAGES,
+        "max_pages": config.MAX_PAGES,
+    })
+
+
+async def api_login(request):
+    """Kirish: Telegram Login Widget (brauzer) yoki Mini App initData (Telegram ichida)."""
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    user = None
+    if data.get("initData"):
+        user = validate_init_data(data["initData"])
+    elif data.get("tg"):
+        user = validate_login_widget(data["tg"])
+    if not user or not user.get("id"):
+        return web.json_response({"ok": False, "error": "auth"}, status=401)
+    uid = int(user["id"])
+    db.ensure_user(uid, user.get("username", "") or "",
+                   ((user.get("first_name", "") or "") + " " +
+                    (user.get("last_name", "") or "")).strip())
+    u = db.get_user(uid)
+    resp = web.json_response({"ok": True, "user": _me_payload(u)})
+    _set_session_cookie(resp, uid)
+    return resp
+
+
+async def api_logout(request):
+    resp = web.json_response({"ok": True})
+    resp.del_cookie("sid", path="/")
+    return resp
+
+
+async def api_me(request):
+    uid = read_session(request)
+    u = db.get_user(uid) if uid else None
+    if not u:
+        return web.json_response({"ok": False, "error": "auth"}, status=401)
+    return web.json_response({"ok": True, "user": _me_payload(u)})
 
 
 async def api_order(request):
-    data = await request.json()
-    user = validate_init_data(data.get("initData", ""))
-    if not user:
-        return _cors(web.json_response({"ok": False, "error": "auth"}, status=401))
-    uid = user["id"]
-    order = data.get("order", {})
-
-    # Til xotirada ham saqlansin
-    lang = order.get("language", "uz")
-
+    uid = read_session(request)
+    if not uid or not db.get_user(uid):
+        return web.json_response({"ok": False, "error": "auth"}, status=401)
     try:
-        pages = int(order.get("pages", 0))
+        data = await request.json()
+    except Exception:
+        data = {}
+    src = data.get("order", data)
+    order = {
+        "type": src.get("type"),
+        "subject": src.get("subject", ""),
+        "topic": (src.get("topic", "") or "").strip(),
+        "student_name": src.get("student_name", ""),
+        "language": src.get("language", "uz"),
+        "extra": src.get("extra", ""),
+        "images": bool(src.get("images")),
+    }
+    lang = order["language"]
+    try:
+        pages = int(src.get("pages", 0))
     except Exception:
         pages = 0
     if pages < config.MIN_PAGES or pages > config.MAX_PAGES:
-        return _cors(web.json_response({"ok": False, "error": "pages"}, status=400))
+        return web.json_response({"ok": False, "error": "pages"}, status=400)
+    order["pages"] = pages
+    if not order["topic"]:
+        return web.json_response({"ok": False, "error": "topic"}, status=400)
 
     price = pages * config.PRICE_PER_PAGE
     bal = db.get_balance(uid)
-    if bal < price:
-        return _cors(web.json_response(
-            {"ok": False, "error": "balance", "price": price, "balance": bal}, status=402))
-
-    if not db.deduct_balance(uid, price):
-        return _cors(web.json_response(
-            {"ok": False, "error": "balance", "price": price, "balance": bal}, status=402))
+    if bal < price or not db.deduct_balance(uid, price):
+        return web.json_response(
+            {"ok": False, "error": "balance", "price": price, "balance": bal}, status=402)
 
     order_id = db.create_order(uid, order, price)
-    # Fon rejimida tayyorlash
     asyncio.create_task(process_order(uid, order, price, lang, order_id))
-    return _cors(web.json_response({"ok": True, "price": price,
-                                    "balance": db.get_balance(uid)}))
+    return web.json_response({"ok": True, "order_id": order_id, "price": price,
+                              "balance": db.get_balance(uid)})
 
 
 async def api_topup(request):
-    data = await request.json()
-    user = validate_init_data(data.get("initData", ""))
-    if not user:
-        return _cors(web.json_response({"ok": False, "error": "auth"}, status=401))
-    uid = user["id"]
+    uid = read_session(request)
+    if not uid or not db.get_user(uid):
+        return web.json_response({"ok": False, "error": "auth"}, status=401)
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
     try:
         amount = int(data.get("amount", 0))
     except Exception:
         amount = 0
     if amount < 1000:
-        return _cors(web.json_response({"ok": False, "error": "amount"}, status=400))
+        return web.json_response({"ok": False, "error": "amount"}, status=400)
 
     pay_id = db.create_payment(uid, amount)
-    lang = (db.get_user(uid) or {}).get("lang", "uz")
+    u = db.get_user(uid)
+    lang = (u or {}).get("lang", "uz")
 
-    # Adminga tasdiq tugmasi bilan yuborish
     if config.ADMIN_ID:
         kb = InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"pay:ok:{pay_id}"),
             InlineKeyboardButton(text="❌ Rad etish", callback_data=f"pay:no:{pay_id}"),
         ]])
         txt = (f"💳 To'ldirish so'rovi #{pay_id}\n"
-               f"Foydalanuvchi: {user.get('first_name','')} "
-               f"(@{user.get('username','—')})\n"
+               f"Foydalanuvchi: {(u or {}).get('full_name','')}\n"
                f"ID: `{uid}`\n"
                f"Summa: *{amount} so'm*\n\n"
                f"Chekni kutib, tekshirib tasdiqlang.")
@@ -454,10 +576,40 @@ async def api_topup(request):
         except Exception:
             pass
 
-    # Foydalanuvchiga karta ma'lumoti
     info = texts.t(lang, "topup_info", card=config.CARD_NUMBER,
                    owner=config.CARD_OWNER, amount=amount)
-    return _cors(web.json_response({"ok": True, "info": info, "payment_id": pay_id}))
+    return web.json_response({"ok": True, "info": info, "payment_id": pay_id})
+
+
+async def api_files(request):
+    uid = read_session(request)
+    if not uid:
+        return web.json_response({"ok": False, "error": "auth"}, status=401)
+    files = db.list_user_files(uid)
+    return web.json_response({"ok": True, "files": [
+        {"id": f["id"], "type": f.get("type"), "topic": f.get("topic"),
+         "fname": f.get("fname"), "created": f.get("created")}
+        for f in files]})
+
+
+async def download_file(request):
+    uid = read_session(request)
+    if not uid:
+        return web.Response(status=401, text="Kirish kerak")
+    try:
+        oid = int(request.match_info["order_id"])
+    except Exception:
+        return web.Response(status=400)
+    res = db.get_order_file(oid, uid)
+    if not res:
+        return web.Response(status=404, text="Fayl topilmadi")
+    fname, mime, blob = res
+    disp = "attachment; filename*=UTF-8''" + urllib.parse.quote(fname or "fayl")
+    return web.Response(body=blob, headers={
+        "Content-Type": mime,
+        "Content-Disposition": disp,
+        "Cache-Control": "no-store",
+    })
 
 
 async def health(request):
@@ -498,7 +650,16 @@ async def handle_webhook(request):
 
 
 async def on_startup(app):
+    global BOT_USERNAME
     db.init()
+    # Bot username (Login Widget uchun)
+    if not BOT_USERNAME:
+        try:
+            me = await bot.get_me()
+            BOT_USERNAME = me.username or ""
+            print("Bot username:", BOT_USERNAME)
+        except Exception as e:
+            print("getMe xato:", e)
     if config.BASE_URL:
         url = f"{config.BASE_URL}/webhook/{config.WEBHOOK_SECRET}"
         await bot.set_webhook(url, drop_pending_updates=True)
@@ -515,10 +676,15 @@ def build_app():
     app.router.add_get("/app.js", serve_js)
     app.router.add_get("/healthz", health)
     app.router.add_post("/webhook/{secret}", handle_webhook)
-    app.router.add_post("/api/me", api_me)
+    # Sayt API
+    app.router.add_get("/api/pubconfig", api_pubconfig)
+    app.router.add_post("/api/login", api_login)
+    app.router.add_post("/api/logout", api_logout)
+    app.router.add_get("/api/me", api_me)
     app.router.add_post("/api/order", api_order)
     app.router.add_post("/api/topup", api_topup)
-    app.router.add_route("OPTIONS", "/api/{tail:.*}", api_options)
+    app.router.add_get("/api/files", api_files)
+    app.router.add_get("/download/{order_id}", download_file)
     app.on_startup.append(on_startup)
     return app
 

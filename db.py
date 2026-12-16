@@ -130,7 +130,48 @@ def init():
         ]
     for s in stmts:
         _run(s)
+
+    # Fayl saqlash uchun ustunlar (orders jadvaliga) — fayllar bazada turadi
+    blob_type = "BYTEA" if USE_PG else "BLOB"
+    if USE_PG:
+        for col, typ in [("fname", "TEXT"), ("mime", "TEXT"), ("blob", blob_type)]:
+            _run(f"ALTER TABLE orders ADD COLUMN IF NOT EXISTS {col} {typ}")
+    else:
+        for col, typ in [("fname", "TEXT"), ("mime", "TEXT"), ("blob", blob_type)]:
+            try:
+                _run(f"ALTER TABLE orders ADD COLUMN {col} {typ}")
+            except Exception:
+                pass  # ustun allaqachon bor
     print("DB tayyor:", "Postgres (doimiy)" if USE_PG else "SQLite (vaqtinchalik)")
+
+
+def save_order_file(order_id: int, fname: str, mime: str, blob: bytes):
+    """Tayyor faylni bazaga saqlaydi (saytdan yuklab olish uchun)."""
+    data = blob if USE_PG else (memoryview(blob) if blob else blob)
+    _run("UPDATE orders SET fname=?, mime=?, blob=? WHERE id=?",
+         (fname, mime, data, order_id))
+
+
+def get_order_file(order_id: int, user_id: int):
+    """Faylni qaytaradi (faqat egasiga). (fname, mime, blob) yoki None."""
+    row = _run("SELECT fname, mime, blob FROM orders WHERE id=? AND user_id=?",
+               (order_id, user_id), fetch="one")
+    if not row or row.get("blob") is None:
+        return None
+    blob = row["blob"]
+    if not isinstance(blob, (bytes, bytearray)):
+        blob = bytes(blob)
+    return row["fname"], (row.get("mime") or "application/octet-stream"), bytes(blob)
+
+
+def list_user_files(user_id: int, limit: int = 50):
+    """Foydalanuvchining tayyor fayllari ro'yxati (yangi birinchi)."""
+    rows = _run(
+        "SELECT id, type, topic, fname, created FROM orders "
+        "WHERE user_id=? AND status='done' AND blob IS NOT NULL "
+        "ORDER BY id DESC LIMIT ?",
+        (user_id, limit), fetch="all")
+    return rows or []
 
 
 def get_user(user_id: int):

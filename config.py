@@ -16,6 +16,11 @@ WEBAPP_URL = os.environ.get("WEBAPP_URL", "https://example.github.io/talaba-bot/
 BASE_URL = os.environ.get("BASE_URL", "")              # masalan https://talaba-bot.onrender.com
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "talaba_secret_123")
 
+# Sayt sessiyasi uchun maxfiy kalit (cookie imzolash). Berilmasa — tokendan hosil qilinadi.
+SESSION_SECRET = os.environ.get("SESSION_SECRET", "") or ("sess-" + (BOT_TOKEN or "dev"))
+# Bot username (Telegram Login Widget uchun). Berilmasa — ishga tushganda getMe bilan olinadi.
+BOT_USERNAME = os.environ.get("BOT_USERNAME", "")
+
 # --- TO'LOV ---
 CARD_NUMBER = os.environ.get("CARD_NUMBER", "0000 0000 0000 0000")
 CARD_OWNER = os.environ.get("CARD_OWNER", "ISM FAMILIYA")

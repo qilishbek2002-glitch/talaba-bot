@@ -169,3 +169,6 @@ body{
   .app{padding-bottom:24px}
   .content{padding:24px}
 }
+
+.credit{color:var(--muted);font-size:12px;text-align:center;margin-top:18px}
+.credit a{color:var(--accent2)}

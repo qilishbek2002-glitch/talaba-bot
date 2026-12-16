@@ -246,7 +246,12 @@ def build_docx(order: dict, content: dict, out_path: str,
                 pic_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
                 pic_p.add_run().add_picture(img_path, width=Cm(12))
                 pic_p.paragraph_format.space_before = Pt(6)
-                pic_p.paragraph_format.space_after = Pt(10)
+                pic_p.paragraph_format.space_after = Pt(2)
+                if section.get("image_credit"):
+                    cp = doc.add_paragraph()
+                    _set_cell_font(cp, section["image_credit"], size=10, color=(110, 110, 110),
+                                   align=WD_ALIGN_PARAGRAPH.CENTER)
+                    cp.paragraph_format.space_after = Pt(10)
             except Exception:
                 pass
 

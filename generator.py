@@ -302,7 +302,8 @@ def generate_document(order: dict) -> dict:
         body_secs = [s for s in sections if s["kind"] == "body"]
         step = max(1, len(body_secs) // 3)
         for sec in body_secs[::step][:3]:
-            sec["image_path"] = fetch_image(sec.get("image_query") or data["title"])
+            sec["image_path"], sec["image_credit"] = fetch_image_credit(
+                sec.get("image_query") or data["title"])
     return data
 
 
@@ -404,31 +405,67 @@ Faqat JSON:
     for sl in data["slides"]:
         sl["image_path"] = None
     if want_images:
-        data["title_image"] = fetch_image(data.get("title_image_query") or data["title"])
+        data["title_image"], data["title_image_credit"] = fetch_image_credit(
+            data.get("title_image_query") or data["title"])
         budget = 7
         for sl in data["slides"]:
             if sl["layout"] == "image_text" and budget > 0:
-                sl["image_path"] = fetch_image(sl.get("image_query") or data["title"])
+                sl["image_path"], sl["image_credit"] = fetch_image_credit(
+                    sl.get("image_query") or data["title"])
                 budget -= 1
                 if not sl["image_path"]:
                     sl["layout"] = "cards"
     return data
 
 
-# ---------- BEPUL RASM (Openverse, kalitsiz) ----------
+# ---------- RASMLAR: Pexels (real foto) -> zaxira Openverse ----------
 
-def fetch_image(query: str) -> str | None:
-    """Openverse'dan mavzuga mos rasm yuklaydi va JPEG'ga aylantiradi.
-    Thumbnail'ni afzal ko'radi (Openverse serveri JPEG beradi) va bir nechta
-    natijani sinaydi — biri ishlamasa keyingisiga o'tadi."""
-    if not query:
-        return None
+def _save_image(content: bytes):
+    """Baytlarni JPEG faylga saqlaydi; (path, kengligi) qaytaradi."""
     from io import BytesIO
-    try:
-        from PIL import Image
-    except Exception:
-        Image = None
+    from PIL import Image
+    im = Image.open(BytesIO(content)).convert("RGB")
+    w = im.size[0]
+    im.thumbnail((1800, 1800))
+    fd, path = tempfile.mkstemp(suffix=".jpg")
+    os.close(fd)
+    im.save(path, "JPEG", quality=88)
+    return path, w
 
+
+def _pexels(query: str):
+    """Pexels'dan gorizontal real foto. (path, credit) yoki (None, None)."""
+    if not config.PEXELS_API_KEY or not query:
+        return None, None
+    try:
+        with httpx.Client(timeout=15, follow_redirects=True) as client:
+            r = client.get("https://api.pexels.com/v1/search",
+                           params={"query": query, "orientation": "landscape",
+                                   "per_page": 5, "size": "large"},
+                           headers={"Authorization": config.PEXELS_API_KEY})
+            r.raise_for_status()
+            for ph in r.json().get("photos") or []:
+                src = (ph.get("src") or {})
+                url = src.get("large2x") or src.get("large") or src.get("original")
+                if not url:
+                    continue
+                try:
+                    ir = client.get(url)
+                    ir.raise_for_status()
+                    path, _ = _save_image(ir.content)
+                    who = (ph.get("photographer") or "").strip()
+                    return path, (f"Foto: {who} / Pexels" if who else "Foto: Pexels")
+                except Exception:
+                    continue
+    except Exception as e:
+        print("PEXELS XATO:", e)
+    return None, None
+
+
+def _openverse(query: str):
+    """Zaxira: Openverse (kalitsiz). (path, credit) yoki (None, None)."""
+    if not query:
+        return None, None
     ua = {"User-Agent": "TalabaBot/1.0 (student document helper)"}
     try:
         url = "https://api.openverse.org/v1/images/?" + urllib.parse.urlencode({
@@ -438,10 +475,10 @@ def fetch_image(query: str) -> str | None:
         with httpx.Client(timeout=12, follow_redirects=True) as client:
             r = client.get(url, headers=ua)
             r.raise_for_status()
-            results = r.json().get("results", []) or []
             fallback = None
-            for item in results:
-                # Avval asl (katta) rasm, bo'lmasa eskiz
+            for item in r.json().get("results", []) or []:
+                credit = (f"Foto: {item.get('creator')} / Openverse" if item.get("creator")
+                          else "Foto: Openverse")
                 for img_src in (item.get("url"), item.get("thumbnail")):
                     if not img_src:
                         continue
@@ -450,28 +487,32 @@ def fetch_image(query: str) -> str | None:
                         ir.raise_for_status()
                         if len(ir.content) > 15_000_000:
                             continue
-                        fd, path = tempfile.mkstemp(suffix=".jpg")
-                        os.close(fd)
-                        if Image is None:
-                            with open(path, "wb") as f:
-                                f.write(ir.content)
-                            return path
-                        im = Image.open(BytesIO(ir.content)).convert("RGB")
-                        w = im.size[0]
-                        im.thumbnail((1800, 1800))
-                        im.save(path, "JPEG", quality=88)
+                        path, w = _save_image(ir.content)
                         if w >= 900:
-                            return path          # yetarlicha katta — tayyor
+                            return path, credit
                         if fallback is None:
-                            fallback = path      # kichik, lekin zaxira sifatida
+                            fallback = (path, credit)
                         break
                     except Exception:
                         continue
             if fallback:
                 return fallback
-    except Exception:
-        return None
-    return None
+    except Exception as e:
+        print("OPENVERSE XATO:", e)
+    return None, None
+
+
+def fetch_image_credit(query: str):
+    """Avval Pexels (real foto), topilmasa Openverse. (path, credit) qaytaradi."""
+    path, credit = _pexels(query)
+    if path:
+        return path, credit
+    return _openverse(query)
+
+
+def fetch_image(query: str):
+    """Eski interfeys: faqat fayl yo'li."""
+    return fetch_image_credit(query)[0]
 
 
 # ---------- UMUMIY ----------

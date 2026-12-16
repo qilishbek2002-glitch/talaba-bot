@@ -8,6 +8,7 @@ import os
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")            # @BotFather bergan token
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "0") or "0") # Sizning Telegram ID raqamingiz
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")  # Google AI Studio kaliti
+PEXELS_API_KEY = os.environ.get("PEXELS_API_KEY", "")  # pexels.com/api — real fotosuratlar (ixtiyoriy)
 
 # Mini App (frontend) manzili — GitHub Pages linki
 WEBAPP_URL = os.environ.get("WEBAPP_URL", "https://example.github.io/talaba-bot/")

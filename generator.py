@@ -462,6 +462,76 @@ def _pexels(query: str):
     return None, None
 
 
+def _pixabay(query: str):
+    """Pixabay'dan gorizontal real foto. (path, credit) yoki (None, None)."""
+    if not config.PIXABAY_API_KEY or not query:
+        return None, None
+    try:
+        with httpx.Client(timeout=15, follow_redirects=True) as client:
+            r = client.get("https://pixabay.com/api/", params={
+                "key": config.PIXABAY_API_KEY, "q": query[:100], "image_type": "photo",
+                "orientation": "horizontal", "safesearch": "true", "per_page": 5,
+                "min_width": 1000})
+            r.raise_for_status()
+            for hit in r.json().get("hits") or []:
+                url = hit.get("largeImageURL") or hit.get("webformatURL")
+                if not url:
+                    continue
+                try:
+                    ir = client.get(url)
+                    ir.raise_for_status()
+                    path, _ = _save_image(ir.content)
+                    who = (hit.get("user") or "").strip()
+                    return path, (f"Foto: {who} / Pixabay" if who else "Foto: Pixabay")
+                except Exception:
+                    continue
+    except Exception as e:
+        print("PIXABAY XATO:", e)
+    return None, None
+
+
+def _wikimedia(query: str):
+    """Wikimedia Commons (kalitsiz): aniq joy, shaxs, tarixiy mavzular uchun kuchli.
+    (path, credit) yoki (None, None)."""
+    if not query:
+        return None, None
+    ua = {"User-Agent": "TalabaAI/1.0 (https://talaba-bot-6n8k.onrender.com; student helper)"}
+    try:
+        with httpx.Client(timeout=15, follow_redirects=True) as client:
+            r = client.get("https://commons.wikimedia.org/w/api.php", headers=ua, params={
+                "action": "query", "format": "json", "generator": "search",
+                "gsrsearch": f"{query} filetype:bitmap", "gsrnamespace": 6, "gsrlimit": 8,
+                "prop": "imageinfo", "iiprop": "url|size|extmetadata", "iiurlwidth": 1600})
+            r.raise_for_status()
+            pages = sorted((r.json().get("query") or {}).get("pages", {}).values(),
+                           key=lambda p: p.get("index", 99))
+            for pg in pages:
+                ii = (pg.get("imageinfo") or [{}])[0]
+                w, h = ii.get("width", 0), ii.get("height", 0)
+                if w < 900 or h == 0 or w / h < 1.1:          # kichik yoki tik rasm — o'tkazamiz
+                    continue
+                url = ii.get("thumburl") or ii.get("url")
+                if not url:
+                    continue
+                try:
+                    ir = client.get(url, headers=ua)
+                    ir.raise_for_status()
+                    path, _ = _save_image(ir.content)
+                    meta = ii.get("extmetadata") or {}
+                    artist = re.sub(r"<[^>]+>", "", (meta.get("Artist") or {}).get("value", "")).strip()
+                    lic = (meta.get("LicenseShortName") or {}).get("value", "").strip()
+                    artist = artist[:40]
+                    credit = "Foto: " + (artist + " / " if artist else "") + "Wikimedia Commons"
+                    if lic:
+                        credit += f" ({lic})"
+                    return path, credit
+                except Exception:
+                    continue
+    except Exception as e:
+        print("WIKIMEDIA XATO:", e)
+    return None, None
+
+
 def _openverse(query: str):
     """Zaxira: Openverse (kalitsiz). (path, credit) yoki (None, None)."""
     if not query:
@@ -503,11 +573,13 @@ def _openverse(query: str):
 
 
 def fetch_image_credit(query: str):
-    """Avval Pexels (real foto), topilmasa Openverse. (path, credit) qaytaradi."""
-    path, credit = _pexels(query)
-    if path:
-        return path, credit
-    return _openverse(query)
+    """Real foto qidirish tartibi: Pixabay -> Pexels -> Wikimedia Commons -> Openverse.
+    Kaliti yo'q manbalar o'z-o'zidan o'tkazib yuboriladi. (path, credit) qaytaradi."""
+    for src in (_pixabay, _pexels, _wikimedia, _openverse):
+        path, credit = src(query)
+        if path:
+            return path, credit
+    return None, None
 
 
 def fetch_image(query: str):

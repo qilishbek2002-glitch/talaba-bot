@@ -204,8 +204,9 @@ def _slide_title(prs, P, c, order):
     _bg(s, P["dark"])
     has_img = _picture(s, c.get("title_image"), 6.67, 0, 6.67, 7.5)
     if has_img and c.get("title_image_credit"):
-        _shape(s, MSO_SHAPE.ROUNDED_RECTANGLE, 6.85, 7.05, 3.4, 0.3, fill=P["dark"], radius=0.5)
-        _text(s, 6.95, 7.09, 3.2, 0.24, c["title_image_credit"], 9, LIGHT_TXT)
+        cw = min(6.2, 0.3 + 0.068 * len(c["title_image_credit"]))
+        _shape(s, MSO_SHAPE.ROUNDED_RECTANGLE, 6.85, 7.05, cw, 0.3, fill=P["dark"], radius=0.5)
+        _text(s, 6.95, 7.09, cw - 0.2, 0.24, c["title_image_credit"], 9, LIGHT_TXT)
     if not has_img:
         _deco_circles(s, P)
     tw = 5.5 if has_img else 7.4
@@ -278,8 +279,9 @@ def _slide_image_text(prs, P, sl, idx, total, topic, right=True):
     ix = 7.2 if right else 0.7
     tx = 0.7 if right else 6.63
     if _picture(s, sl.get("image_path"), ix, 0.7, 5.43, 6.05, rounded=True) and sl.get("image_credit"):
-        _shape(s, MSO_SHAPE.ROUNDED_RECTANGLE, ix + 0.18, 6.38, 3.2, 0.28, fill=P["dark"], radius=0.5)
-        _text(s, ix + 0.28, 6.42, 3.0, 0.22, sl["image_credit"], 9, LIGHT_TXT)
+        cw = min(5.05, 0.3 + 0.068 * len(sl["image_credit"]))
+        _shape(s, MSO_SHAPE.ROUNDED_RECTANGLE, ix + 0.18, 6.38, cw, 0.28, fill=P["dark"], radius=0.5)
+        _text(s, ix + 0.28, 6.42, cw - 0.2, 0.22, sl["image_credit"], 9, LIGHT_TXT)
     tw = 6.0
     if sl.get("kicker"):
         _text(s, tx, 0.7, tw, 0.35, sl["kicker"].upper(), 12, P["accent"], bold=True)
